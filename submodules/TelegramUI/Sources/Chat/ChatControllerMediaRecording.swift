@@ -53,6 +53,8 @@ import MediaResources
 import LocalMediaResources
 import GalleryData
 import ChatInterfaceState
+import VoiceStudioTelegramIntegration
+import VoiceStudioAudioIO
 import InviteLinksUI
 import Markdown
 import TelegramPermissionsUI
@@ -122,6 +124,11 @@ import ChatMediaInputStickerGridItem
 
 extension ChatControllerImpl {
     func requestAudioRecorder(beginWithTone: Bool, existingDraft: ChatInterfaceMediaDraftState.Audio? = nil) {
+        // Voice Studio: a new recording must not inherit the previous one's processed metadata, so
+        // the preview and the sent file describe the recording that is actually being sent.
+        self.processedRecordingDuration = nil
+        self.processedRecordingWaveform = nil
+
         if self.audioRecorderValue == nil {
             if self.recorderFeedback == nil && existingDraft == nil {
                 self.recorderFeedback = HapticFeedback()
@@ -246,6 +253,69 @@ extension ChatControllerImpl {
         }
     }
     
+    // Voice Studio: process a recorded voice message before it is stored or sent.
+    //
+    // The processor's contract makes this safe to call unconditionally: it either returns the
+    // processed audio or the original bytes, never neither. When processing changed the duration
+    // (silence removal, speed) the metadata is recomputed from the processed file so what the
+    // recipient sees matches what they hear.
+    private func processVoiceRecording(original: Data, originalDuration: Double, originalWaveform: Data?) -> (data: Data, duration: Double, waveform: Data?) {
+        let peerIdValue = self.chatLocation.peerId?.toInt64().description
+        let result = VoiceStudio.shared.processRecording(original: original, forChat: peerIdValue)
+
+        guard !result.isOriginal else {
+            return (result.data, originalDuration, originalWaveform)
+        }
+
+        if let decoded = try? OggOpusCodec.decode(data: result.data), !decoded.samples.isEmpty {
+            let duration = Double(decoded.samples.count) / max(decoded.sampleRate, 1.0)
+            return (result.data, duration, makeVoiceWaveform(samples: decoded.samples))
+        }
+
+        // Defensive: the processor encoded what it decoded, so a decode failure of its own output
+        // should be impossible; if it somehow happens, the original is still sendable and is sent.
+        return (original, originalDuration, originalWaveform)
+    }
+
+    /// Rebuild Telegram's 5-bit waveform bitstream from float samples, mirroring the recorder's own
+    /// generator (`ManagedAudioRecorderContext.takeData`): 100 peak samples, scaled onto 0...31.
+    private func makeVoiceWaveform(samples: [Float]) -> Data {
+        guard !samples.isEmpty else {
+            return AudioWaveform(samples: Data(), peak: 31).makeBitstream()
+        }
+        var scaledSamples = [Int16](repeating: 0, count: 100)
+        for i in 0 ..< samples.count {
+            let index = i * 100 / samples.count
+            let scaled = Int16(clamping: Int(abs(samples[i]) * 32767.0))
+            if scaledSamples[index] < scaled {
+                scaledSamples[index] = scaled
+            }
+        }
+        var peak: Int16 = 0
+        var sumSamples: Int64 = 0
+        for i in 0 ..< 100 {
+            let sample = scaledSamples[i]
+            if peak < sample {
+                peak = sample
+            }
+            sumSamples += Int64(sample)
+        }
+        var calculatedPeak: UInt16 = UInt16((Double(sumSamples) * 1.8 / 100.0))
+        if calculatedPeak < 2500 {
+            calculatedPeak = 2500
+        }
+        var bytes = Data(capacity: 100 * 2)
+        for i in 0 ..< 100 {
+            let sample = UInt16(scaledSamples[i])
+            let minPeak = min(Int64(sample), Int64(calculatedPeak))
+            let resultPeak = minPeak * 31 / Int64(calculatedPeak)
+            let clamped = Int16(clamping: min(31, resultPeak))
+            var value = clamped
+            withUnsafeBytes(of: &value) { bytes.append(contentsOf: $0) }
+        }
+        return AudioWaveform(samples: bytes, peak: 31).makeBitstream()
+    }
+
     func dismissMediaRecorder(_ action: ChatFinishMediaRecordingAction) {
         if case .dictate = action {
             // The recorder keeps running for the input panel's dictation, which stops it.
@@ -326,13 +396,25 @@ extension ChatControllerImpl {
                                     })
                                 } else if let waveform = data.waveform {
                                     if resource == nil {
-                                        resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max), size: Int64(data.compressedData.count))
-                                        strongSelf.context.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource!.id), data: data.compressedData)
+                                        // Voice Studio: the recording is processed before it is stored. The
+                                        // processor keeps the original bytes and returns them on any failure, so a
+                                        // recording that cannot be processed is still previewed and sent, unchanged.
+                                        let processed = strongSelf.processVoiceRecording(
+                                            original: data.compressedData,
+                                            originalDuration: data.duration,
+                                            originalWaveform: waveform
+                                        )
+                                        resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max), size: Int64(processed.data.count))
+                                        strongSelf.context.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource!.id), data: processed.data)
+                                        strongSelf.processedRecordingDuration = processed.duration
+                                        strongSelf.processedRecordingWaveform = processed.waveform
                                     }
                                     
                                     let audioWaveform: AudioWaveform
                                     if let recordedMediaPreview = strongSelf.presentationInterfaceState.interfaceState.mediaDraftState, case let .audio(audio) = recordedMediaPreview {
                                         audioWaveform = audio.waveform
+                                    } else if let processedWaveform = strongSelf.processedRecordingWaveform {
+                                        audioWaveform = AudioWaveform(bitstream: processedWaveform, bitsPerSample: 5)
                                     } else {
                                         audioWaveform = AudioWaveform(bitstream: waveform, bitsPerSample: 5)
                                     }
@@ -342,8 +424,8 @@ extension ChatControllerImpl {
                                             $0.withUpdatedMediaDraftState(.audio(
                                                 ChatInterfaceMediaDraftState.Audio(
                                                     resource: resource!,
-                                                    fileSize: Int32(data.compressedData.count),
-                                                    duration: data.duration,
+                                                    fileSize: Int32(clamping: resource!.size ?? 0),
+                                                    duration: strongSelf.processedRecordingDuration ?? data.duration,
                                                     waveform: audioWaveform,
                                                     trimRange: data.trimRange,
                                                     resumeData: data.resumeData
@@ -376,10 +458,20 @@ extension ChatControllerImpl {
                         } else {
                             let randomId = Int64.random(in: Int64.min ... Int64.max)
                             
-                            let resource = LocalFileMediaResource(fileId: randomId)
-                            strongSelf.context.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: data.compressedData)
+                            // Voice Studio: the recording is processed before it is stored. On any
+                            // failure the processor returns the original bytes — never an empty or
+                            // invalid file — so a voice message is always sent regardless of how
+                            // processing went.
+                            let processed = strongSelf.processVoiceRecording(
+                                original: data.compressedData,
+                                originalDuration: data.duration,
+                                originalWaveform: data.waveform
+                            )
                             
-                            let waveformBuffer: Data? = data.waveform
+                            let resource = LocalFileMediaResource(fileId: randomId)
+                            strongSelf.context.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: processed.data)
+                            
+                            let waveformBuffer: Data? = processed.waveform
                             
                             let correlationId = Int64.random(in: 0 ..< Int64.max)
                             var usedCorrelationId = false
@@ -416,7 +508,7 @@ extension ChatControllerImpl {
                                 attributes.append(AutoremoveTimeoutMessageAttribute(timeout: viewOnceTimeout, countdownBeginTime: nil))
                             }
                             
-                            strongSelf.sendMessages([.message(text: "", attributes: attributes, inlineStickers: [:], mediaReference: .standalone(media: TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: randomId), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/ogg", size: Int64(data.compressedData.count), attributes: [.Audio(isVoice: true, duration: Int(data.duration), title: nil, performer: nil, waveform: waveformBuffer)], alternativeRepresentations: [])), threadId: strongSelf.chatLocation.threadId, replyToMessageId: strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: nil, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])])
+                            strongSelf.sendMessages([.message(text: "", attributes: attributes, inlineStickers: [:], mediaReference: .standalone(media: TelegramMediaFile(fileId: EngineMedia.Id(namespace: Namespaces.Media.LocalFile, id: randomId), partialReference: nil, resource: resource, previewRepresentations: [], videoThumbnails: [], immediateThumbnailData: nil, mimeType: "audio/ogg", size: Int64(processed.data.count), attributes: [.Audio(isVoice: true, duration: Int(processed.duration), title: nil, performer: nil, waveform: waveformBuffer)], alternativeRepresentations: [])), threadId: strongSelf.chatLocation.threadId, replyToMessageId: strongSelf.presentationInterfaceState.interfaceState.replyMessageSubject?.subjectModel, replyToStoryId: nil, localGroupingKey: nil, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])])
                             
                             strongSelf.recorderFeedback?.tap()
                             strongSelf.recorderFeedback = nil

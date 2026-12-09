@@ -429,6 +429,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
     var audioRecorderDisposable: Disposable?
     var audioRecorderStatusDisposable: Disposable?
     
+    // Voice Studio: metadata of the processed recording, so the preview draft and the sent file
+    // agree on duration and waveform even after processing changed them. They are reset when a
+    // recording starts.
+    var processedRecordingDuration: Double?
+    var processedRecordingWaveform: Data?
+    
     var videoRecorderValue: VideoMessageCameraScreen?
     var videoRecorder = Promise<VideoMessageCameraScreen?>()
     var videoRecorderDisposable: Disposable?
