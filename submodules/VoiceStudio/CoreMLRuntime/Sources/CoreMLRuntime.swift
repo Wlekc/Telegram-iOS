@@ -56,7 +56,14 @@ public final class CoreMLRuntime: @unchecked Sendable {
         var mlValue: MLComputeUnits {
             switch self {
             case .automatic: return .all
-            case .neuralEnginePreferred: return .cpuAndNeuralEngine
+            case .neuralEnginePreferred:
+                // `.cpuAndNeuralEngine` needs iOS 16; the app's deployment target is iOS 15,
+                // so fall back to the system's per-layer choice there.
+                if #available(iOS 16.0, *) {
+                    return .cpuAndNeuralEngine
+                } else {
+                    return .all
+                }
             case .cpuOnly: return .cpuOnly
             }
         }
