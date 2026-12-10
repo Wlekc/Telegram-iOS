@@ -72,6 +72,17 @@ workflows:
               json.dump(config, f, indent='\t')
           print('Private Telegram credentials applied; values hidden.')
           PY
+      - name: Install Metal toolchain
+        script: |
+          set -euo pipefail
+          printf 'kernel void voice_studio_probe() {}\n' > /tmp/voice-studio-probe.metal
+          if ! xcrun metal -c -target air64-apple-ios15.0 -o /tmp/voice-studio-probe.air /tmp/voice-studio-probe.metal 2>/tmp/voice-studio-metal-probe.log; then
+            cat /tmp/voice-studio-metal-probe.log
+            xcodebuild -downloadComponent MetalToolchain
+            xcodebuild -downloadComponent MetalToolchain -downloadPlatform iOS || true
+            xcrun metal -c -target air64-apple-ios15.0 -o /tmp/voice-studio-probe.air /tmp/voice-studio-probe.metal
+          fi
+          echo 'Metal toolchain can compile for iOS.'
       - name: Build Telegram for arm64
         script: |
           set -euo pipefail
