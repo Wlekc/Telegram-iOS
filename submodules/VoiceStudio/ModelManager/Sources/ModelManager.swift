@@ -461,7 +461,7 @@ public final class ModelManager: @unchecked Sendable {
     }
 
     public func cancelDownload(identifier: String) {
-        let task = _ = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
+        let task = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
         task?.cancel()
     }
 
