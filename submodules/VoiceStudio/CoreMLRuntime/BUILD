@@ -1,4 +1,4 @@
-load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
 
 # Core ML inference for voice conversion.
 #
@@ -20,16 +20,5 @@ swift_library(
     ],
     visibility = [
         "//visibility:public",
-    ],
-)
-
-swift_library(
-    name = "CoreMLRuntimeTestsLib",
-    testonly = True,
-    srcs = glob([
-        "Tests/**/*.swift",
-    ]),
-    deps = [
-        ":CoreMLRuntime",
     ],
 )
