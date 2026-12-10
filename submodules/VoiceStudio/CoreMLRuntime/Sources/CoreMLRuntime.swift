@@ -98,7 +98,7 @@ public final class CoreMLRuntime: @unchecked Sendable {
 
         let compiled: URL
         do {
-            compiled = try MLModel.compile(contentsOf: url)
+            compiled = try MLModel.compileModel(at: url)
         } catch {
             throw CoreMLRuntimeError.compilationFailed
         }
@@ -124,7 +124,7 @@ public final class CoreMLRuntime: @unchecked Sendable {
     ///   is rejected rather than loaded. This is the gate that keeps an unrelated Core ML model —
     ///   an image classifier, say — from being fed audio.
     public func loadModel(identifier: String, at url: URL, computePreference: ComputePreference = .automatic, expectedSignature: Signature? = nil) throws -> LoadedModel {
-        if let cached = self.queue.sync({ self.cache[identifier] }) {
+        if let cached = self.queue.sync(execute: { self.cache[identifier] }) {
             return cached
         }
 
@@ -164,7 +164,7 @@ public final class CoreMLRuntime: @unchecked Sendable {
     }
 
     public func unloadModel(identifier: String) {
-        self.queue.sync { self.cache.removeValue(forKey: identifier) }
+        _ = self.queue.sync { self.cache.removeValue(forKey: identifier) }
     }
 
     public func loadedIdentifiers() -> [String] {
