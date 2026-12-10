@@ -3,7 +3,7 @@ import Accelerate
 
 /// The processing modes. Each is a trade-off the user chooses explicitly, and the UI must not
 /// present a mode as available unless the engine can actually run it on this device.
-public enum ProcessingMode: String, CaseIterable {
+public enum ProcessingMode: String, CaseIterable, Codable {
     /// Full quality: the whole recording is processed offline, effects may be non-realtime, silence
     /// removal is allowed, and the AI model runs if one is loaded.
     case studio

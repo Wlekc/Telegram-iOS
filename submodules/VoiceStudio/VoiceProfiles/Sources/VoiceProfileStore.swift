@@ -137,7 +137,7 @@ public final class VoiceProfileStore: @unchecked Sendable {
             throw VoiceProfileError.invalidName
         }
 
-        return try self.queue.sync {
+        return self.queue.sync {
             var stored = profile
             stored.name = name
             stored.updatedAt = Date()
