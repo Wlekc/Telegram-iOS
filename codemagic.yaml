@@ -139,5 +139,7 @@ workflows:
           PY
           codesign -dv "$APP" 2>&1 || true
           echo 'Build verification only: fake signing does not permit installation on a physical iPhone.'
+          (cd "$CM_BUILD_DIR/build/artifacts" && zip -q -0 WleGram.zip WleGram.ipa && rm WleGram.ipa)
+          ls -lh "$CM_BUILD_DIR/build/artifacts"
     artifacts:
-      - build/artifacts/*.ipa
+      - build/artifacts/*.zip
