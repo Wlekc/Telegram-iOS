@@ -154,14 +154,30 @@ jobs:
           set -euo pipefail
           cd "$SOURCE_DIR"
           BAZEL_USER_ROOT="/private/var/tmp/_bazel_voice_studio"
-          python3 -u build-system/Make/Make.py \
-            --bazelUserRoot="$BAZEL_USER_ROOT" \
-            build \
-            --configurationPath="build-system/appstore-configuration.json" \
-            --codesigningInformationPath=build-system/fake-codesigning \
-            --configuration="${{ inputs.configuration || 'release_arm64' }}" \
-            --buildNumber="$BUILD_NUMBER" \
-            --target //submodules/VoiceStudio/TelegramIntegration:TelegramIntegration
+          # `Make.py build --target` builds a bare library for the host; a library gets its iOS
+          # configuration only from the app's transition. These six are Foundation, Accelerate,
+          # AVFoundation, Core ML and pure logic, so they build for the host in minutes and surface
+          # Swift errors long before the app build. TelegramIntegration is deliberately not built
+          # here: it imports UIKit, so it can only be compiled through the app (step 8).
+          for target in \
+            //submodules/VoiceStudio/AudioEngine:AudioEngine \
+            //submodules/VoiceStudio/AudioIO:AudioIO \
+            //submodules/VoiceStudio/CoreMLRuntime:CoreMLRuntime \
+            //submodules/VoiceStudio/ModelManager:ModelManager \
+            //submodules/VoiceStudio/VoiceProfiles:VoiceProfiles \
+            //submodules/VoiceStudio/Processing:Processing
+          do
+            echo "::group::build ${target}"
+            python3 -u build-system/Make/Make.py \
+              --bazelUserRoot="$BAZEL_USER_ROOT" \
+              build \
+              --configurationPath="build-system/appstore-configuration.json" \
+              --codesigningInformationPath=build-system/fake-codesigning \
+              --configuration="${{ inputs.configuration || 'release_arm64' }}" \
+              --buildNumber="$BUILD_NUMBER" \
+              --target "$target"
+            echo "::endgroup::"
+          done
 
       # ---------------------------------------------------------------- step 6
       # Host tests: the DSP maths, the model-import gates, the profile resolution and the
