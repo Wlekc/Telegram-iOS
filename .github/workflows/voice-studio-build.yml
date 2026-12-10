@@ -77,9 +77,14 @@ jobs:
           sw_vers
 
           # Source paths end up in the binary, so the build must run from one stable directory.
+          # The copy is done with sudo (into a directory the runner cannot otherwise write), so it
+          # must be handed back to the runner afterwards: every later step runs as the runner and
+          # writes into this tree (build-input, bazel-out), and a root-owned tree fails with
+          # "Permission denied" the moment it tries to create a directory.
           sudo mkdir -p /Users/Shared
           sudo cp -R "$GITHUB_WORKSPACE" /Users/Shared/
           sudo mv "/Users/Shared/$(basename "$GITHUB_WORKSPACE")" /Users/Shared/telegram-ios
+          sudo chown -R "$(id -u):$(id -g)" /Users/Shared/telegram-ios
 
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           APP_VERSION=$(python3 -c 'import json;print(json.load(open("versions.json"))["app"])')
