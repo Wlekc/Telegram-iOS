@@ -52,7 +52,16 @@ def setup_temp_keychain(p12_path, p12_password=''):
 
 
 def cleanup_temp_keychain(keychain_name):
-    """Remove the temporary keychain."""
+    """Remove the temporary keychain from the search list, then delete it.
+
+    Leaving a deleted keychain first in the user search list makes later
+    `security find-identity` calls (e.g. rules_apple signing) stop before
+    reaching the real signing keychain.
+    """
+    current = run_executable_with_output('security', arguments=['list-keychains', '-d', 'user'], check_result=False) or ''
+    entries = [entry.strip().strip('"') for entry in current.splitlines() if entry.strip() and keychain_name not in entry]
+    if entries:
+        run_executable_with_output('security', arguments=['list-keychains', '-d', 'user', '-s'] + entries, check_result=False)
     run_executable_with_output('security', arguments=['delete-keychain', keychain_name], check_result=False)
 
 
@@ -104,29 +113,21 @@ def process_provisioning_profile(source, destination, certificate_data, signing_
     with open(parsed_plist_file, 'w+') as file:
         file.write(parsed_plist)
 
-    # Remove all existing developer certificates
-    while True:
-        result = run_executable_with_output('plutil', arguments=['-remove', 'DeveloperCertificates.0', parsed_plist_file], check_result=False)
-        if result is None or 'Could not' in str(result) or result == '':
-            # Check if the removal actually failed by trying to extract
-            check = run_executable_with_output('plutil', arguments=['-extract', 'DeveloperCertificates.0', 'raw', parsed_plist_file], check_result=False)
-            if check is None or 'Could not' in str(check):
-                break
+    with open(parsed_plist_file, 'rb') as file:
+        parsed = plistlib.load(file)
 
-    # Insert the new certificate
-    run_executable_with_output('plutil', arguments=['-insert', 'DeveloperCertificates.0', '-data', certificate_data, parsed_plist_file])
-
-    # Remove the DER-Encoded-Profile (signature)
-    run_executable_with_output('plutil', arguments=['-remove', 'DER-Encoded-Profile', parsed_plist_file])
-
-    # Refresh the validity window: the source profiles are templates copied from real
-    # provisioning profiles, whose one-year expiry would otherwise outlive the fake
-    # signing certificate (valid to 2030) and fail rules_apple's expiry check.
+    # Replace the developer certificates with the fake signing certificate, drop the
+    # old CMS signature, and refresh the validity window in one pass. The source
+    # profiles are templates copied from real provisioning profiles, whose one-year
+    # expiry would otherwise outlive the fake signing certificate (valid to 2030)
+    # and fail rules_apple's expiry check.
+    parsed.pop('DER-Encoded-Profile', None)
+    parsed['DeveloperCertificates'] = [base64.b64decode(certificate_data)]
     now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
-    expiration = now + datetime.timedelta(days=3650)
-    date_format = '%Y-%m-%dT%H:%M:%SZ'
-    run_executable_with_output('plutil', arguments=['-replace', 'CreationDate', '-date', now.strftime(date_format), parsed_plist_file], check_result=True)
-    run_executable_with_output('plutil', arguments=['-replace', 'ExpirationDate', '-date', expiration.strftime(date_format), parsed_plist_file], check_result=True)
+    parsed['CreationDate'] = now
+    parsed['ExpirationDate'] = now + datetime.timedelta(days=3650)
+    with open(parsed_plist_file, 'wb') as file:
+        plistlib.dump(parsed, file)
 
     # Sign with the certificate from the temporary keychain
     run_executable_with_output('security', arguments=[

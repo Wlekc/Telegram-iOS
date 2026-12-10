@@ -46,6 +46,7 @@ workflows:
               shutil.copyfile(os.path.join(generated, name), os.path.join(source, name))
           print('Regenerated fake provisioning profiles with refreshed validity dates.')
           PY
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
       - name: Compile Voice Studio host modules
         script: |
           set -euo pipefail
