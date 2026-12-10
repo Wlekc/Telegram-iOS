@@ -249,7 +249,9 @@ public final class PitchShiftEffect: AudioEffect {
                 splitReal.withUnsafeMutableBufferPointer { realPointer in
                     splitImag.withUnsafeMutableBufferPointer { imagPointer in
                         var split = DSPSplitComplex(realp: realPointer.baseAddress!, imagp: imagPointer.baseAddress!)
-                        vDSP_ctoz(pointer.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2), 2, &split, 1, vDSP_Length(fftSize / 2))
+                        pointer.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { complexPointer in
+                            vDSP_ctoz(complexPointer, 2, &split, 1, vDSP_Length(fftSize / 2))
+                        }
                         vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
                     }
                 }

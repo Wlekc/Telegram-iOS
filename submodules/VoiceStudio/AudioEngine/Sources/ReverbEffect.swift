@@ -132,27 +132,25 @@ public final class ReverbEffect: AudioEffect {
 
                 var wetSignal: Float = 0
                 for c in 0 ..< self.combBuffers.count {
-                    let buffer = &self.combBuffers[c]
                     let index = self.combIndex[c]
-                    let output = buffer[index]
+                    let output = self.combBuffers[c][index]
                     // Damp the feedback so high frequencies decay faster.
                     self.combFilterState[c] = output * (1 - dampCoef) + self.combFilterState[c] * dampCoef
-                    buffer[index] = delayed + self.combFilterState[c] * feedback
-                    self.combIndex[c] = (index + 1) % buffer.count
+                    self.combBuffers[c][index] = delayed + self.combFilterState[c] * feedback
+                    self.combIndex[c] = (index + 1) % self.combBuffers[c].count
                     wetSignal += output
                 }
                 wetSignal /= Float(self.combBuffers.count)
 
                 for a in 0 ..< self.allpassBuffers.count {
-                    let buffer = &self.allpassBuffers[a]
                     let index = self.allpassIndex[a]
-                    let bufferOutput = buffer[index]
+                    let bufferOutput = self.allpassBuffers[a][index]
                     // Allpass: keeps the magnitude flat while scattering the phase, which is what
                     // turns a metallic comb ring into a diffuse tail.
                     let inputToAllpass = wetSignal
-                    buffer[index] = inputToAllpass + bufferOutput * 0.5
+                    self.allpassBuffers[a][index] = inputToAllpass + bufferOutput * 0.5
                     wetSignal = bufferOutput - inputToAllpass * 0.5
-                    self.allpassIndex[a] = (index + 1) % buffer.count
+                    self.allpassIndex[a] = (index + 1) % self.allpassBuffers[a].count
                 }
 
                 samples[i] = input * dryGain + wetSignal * wetGain

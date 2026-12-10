@@ -143,7 +143,7 @@ public final class AudioEffectChain: @unchecked Sendable {
     public func latencySamples(sampleRate: Double) -> Int {
         let effects = self.queue.sync { self._effects }
         return effects.reduce(0) { partial, effect in
-            return partial + (effect as? LatencyReportingEffect)?.latencySamples(sampleRate: sampleRate) ?? 0
+            return partial + ((effect as? LatencyReportingEffect)?.latencySamples(sampleRate: sampleRate) ?? 0)
         }
     }
 }
