@@ -498,6 +498,33 @@ public final class ModelManager: @unchecked Sendable {
     /// A model whose licence has not been accepted is refused here as well as in `usableModels`,
     /// because this is the method a profile reaches for at processing time and the licence check
     /// must not depend on the UI having filtered the list.
+    ///
+    /// Synchronous half: the recording hook runs on one call and cannot await a Signal, so it
+    /// needs the model now or nothing at all. Loading is only expensive the first time — the
+    /// runtime caches compiled models — so a blocking load per recording is acceptable, and the
+    /// caller treats "not ready" exactly like "no model configured": it sends the DSP chain
+    /// without conversion instead of failing.
+    public func loadModelNow(identifier: String, computePreference: CoreMLRuntime.ComputePreference = .automatic) -> CoreMLRuntime.LoadedModel? {
+        guard let descriptor = self.queue.sync(execute: { self.index[identifier] }), descriptor.licenseAccepted else {
+            return nil
+        }
+        let storedURL = self.modelsDirectory.appendingPathComponent(identifier)
+        guard self.fileManager.fileExists(atPath: storedURL.path) else {
+            return nil
+        }
+        let executableURL: URL
+        switch descriptor.format {
+        case .compiled:
+            executableURL = storedURL
+        case .sourceMLModel, .sourceMLPackage, .archive:
+            guard let compiled = try? self.runtime.compileModel(at: storedURL, to: self.modelsDirectory.appendingPathComponent("compiled")) else {
+                return nil
+            }
+            executableURL = compiled
+        }
+        return try? self.runtime.loadModel(identifier: identifier, at: executableURL, computePreference: computePreference)
+    }
+
     public func loadModel(identifier: String, computePreference: CoreMLRuntime.ComputePreference = .automatic) -> Signal<CoreMLRuntime.LoadedModel, ModelManagerError> {
         return Signal { [weak self] observer in
             guard let self = self else {

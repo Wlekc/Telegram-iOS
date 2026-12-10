@@ -72,8 +72,7 @@ public final class VoiceStudio: @unchecked Sendable {
             return VoiceMessageProcessor.Result(data: original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
         }
 
-        let loadedModel = profile.modelIdentifier.flatMap { self.models.loadModel(identifier: $0) }
-            .flatMap { $0.value }
+        let loadedModel = profile.modelIdentifier.flatMap { self.models.loadModelNow(identifier: $0) }
 
         let input = VoiceMessageProcessor.Input(
             original: original,
