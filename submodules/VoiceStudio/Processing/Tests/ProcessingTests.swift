@@ -2,6 +2,7 @@ import XCTest
 @testable import VoiceStudioProcessing
 @testable import VoiceStudioAudioEngine
 import VoiceStudioAudioIO
+import VoiceStudioVoiceProfiles
 
 /// Pins the one contract the whole feature lives on: `process` returns either the processed audio
 /// or the original bytes, never neither. The original is sent on every failure path, which is what

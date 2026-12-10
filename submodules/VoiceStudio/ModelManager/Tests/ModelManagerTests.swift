@@ -1,4 +1,5 @@
 import XCTest
+import SwiftSignalKit
 @testable import VoiceStudioModelManager
 
 /// Pins the model-import contract that has no UI: the SHA-256 used to deduplicate and to detect a
@@ -53,13 +54,11 @@ final class ModelManagerTests: XCTestCase {
         FileManager.default.createFile(atPath: large.path, contents: Data(repeating: 0, count: 2048))
         var error: ModelManagerError?
         var received: ModelDescriptor?
-        manager.importModel(from: large).observe { observer in
-            switch observer {
-            case let .next(model): received = model
-            case let .error(err): error = err
-            case .completed: break
-            }
-        }
+        _ = manager.importModel(from: large).start(next: { model in
+            received = model
+        }, error: { err in
+            error = err
+        })
         XCTAssertNil(received, "an oversize model must not be imported")
         XCTAssertEqual(error, .tooLarge(limit: 1024, actual: 2048))
         try? FileManager.default.removeItem(at: large)
@@ -72,9 +71,9 @@ final class ModelManagerTests: XCTestCase {
         try? FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
 
         var imported: ModelDescriptor?
-        manager.importModel(from: source).observe { observer in
-            if case let .next(model) = observer { imported = model }
-        }
+        _ = manager.importModel(from: source).start(next: { model in
+            imported = model
+        })
         guard let model = imported else {
             XCTFail("import must succeed")
             return
@@ -91,9 +90,9 @@ final class ModelManagerTests: XCTestCase {
         try? FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
 
         var imported: ModelDescriptor?
-        manager.importModel(from: source).observe { observer in
-            if case let .next(model) = observer { imported = model }
-        }
+        _ = manager.importModel(from: source).start(next: { model in
+            imported = model
+        })
         guard let model = imported else { XCTFail("import must succeed"); return }
 
         _ = manager.acceptLicense(identifier: model.identifier)
@@ -107,16 +106,16 @@ final class ModelManagerTests: XCTestCase {
         try? FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
 
         var imported: ModelDescriptor?
-        manager.importModel(from: source).observe { observer in
-            if case let .next(model) = observer { imported = model }
-        }
+        _ = manager.importModel(from: source).start(next: { model in
+            imported = model
+        })
         guard let model = imported else { XCTFail("import must succeed"); return }
         XCTAssertEqual(manager.models().count, 1)
 
         var deleted = false
-        manager.deleteModel(identifier: model.identifier).observe { observer in
-            if case let .next(value) = observer { deleted = value }
-        }
+        _ = manager.deleteModel(identifier: model.identifier).start(next: { value in
+            deleted = value
+        })
         XCTAssertTrue(deleted)
         XCTAssertTrue(manager.models().isEmpty)
     }

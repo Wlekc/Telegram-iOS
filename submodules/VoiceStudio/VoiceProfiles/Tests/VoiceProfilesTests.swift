@@ -1,5 +1,6 @@
 import XCTest
 @testable import VoiceStudioVoiceProfiles
+import VoiceStudioAudioEngine
 
 /// Pins the resolution rule the pipeline depends on: a chat's bound profile, else the global
 /// default, else nil (which means "send the original"). Plus the invariants a profile store must
