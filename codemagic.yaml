@@ -1,0 +1,101 @@
+workflows:
+  voice-studio:
+    name: WleGram Voice Studio
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: "27.1"
+      vars:
+        BAZEL_USER_ROOT: /private/var/tmp/_bazel_voice_studio
+    scripts:
+      - name: Prepare source and verify toolchain
+        script: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, subprocess
+          expected = json.load(open('versions.json'))['xcode']
+          actual = subprocess.check_output(['xcodebuild', '-version'], text=True).splitlines()[0]
+          if actual != 'Xcode ' + expected:
+              raise SystemExit('Expected Xcode ' + expected + ', got ' + actual)
+          print(actual)
+          PY
+          git submodule update --init --recursive --depth 1
+          sudo mkdir -p /Users/Shared/telegram-ios
+          sudo cp -R "$CM_BUILD_DIR/." /Users/Shared/telegram-ios/
+          sudo chown -R "$(id -u):$(id -g)" /Users/Shared/telegram-ios
+          echo 'SOURCE_DIR=/Users/Shared/telegram-ios' >> "$CM_ENV"
+          BUILD_NUMBER=$(($(git rev-list --count HEAD) + $(cat build_number_offset)))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$CM_ENV"
+      - name: Import development build certificates
+        script: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+      - name: Compile Voice Studio host modules
+        script: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          for module in AudioEngine AudioIO CoreMLRuntime ModelManager VoiceProfiles Processing; do
+            python3 -u build-system/Make/Make.py --bazelUserRoot="$BAZEL_USER_ROOT" build \
+              --configurationPath=build-system/appstore-configuration.json \
+              --codesigningInformationPath=build-system/fake-codesigning \
+              --configuration=release_arm64 --buildNumber="$BUILD_NUMBER" \
+              --target "//submodules/VoiceStudio/$module:$module"
+          done
+      - name: Voice Studio host tests
+        script: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          python3 -u build-system/Make/Make.py --bazelUserRoot="$BAZEL_USER_ROOT" test \
+            --configurationPath=build-system/appstore-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --target //submodules/VoiceStudio/AudioEngine:AudioEngineDSPTests \
+            --target //submodules/VoiceStudio/ModelManager:ModelManagerTests \
+            --target //submodules/VoiceStudio/VoiceProfiles:VoiceProfilesTests \
+            --target //submodules/VoiceStudio/Processing:ProcessingTests
+      - name: Apply private Telegram credentials
+        script: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          python3 - <<'PY'
+          import json, os
+          if not os.environ.get('TG_API_ID') or not os.environ.get('TG_API_HASH'):
+              raise SystemExit('Set secure TG_API_ID and TG_API_HASH in Codemagic before building the app.')
+          path = 'build-system/appstore-configuration.json'
+          with open(path) as f:
+              config = json.load(f)
+          config['api_id'] = os.environ['TG_API_ID']
+          config['api_hash'] = os.environ['TG_API_HASH']
+          with open(path, 'w') as f:
+              json.dump(config, f, indent='\t')
+          print('Private Telegram credentials applied; values hidden.')
+          PY
+      - name: Build Telegram for arm64
+        script: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          python3 -u build-system/Make/Make.py --bazelUserRoot="$BAZEL_USER_ROOT" build \
+            --configurationPath=build-system/appstore-configuration.json \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 --buildNumber="$BUILD_NUMBER"
+      - name: Verify and collect IPA
+        script: |
+          set -euo pipefail
+          cd "$SOURCE_DIR"
+          mkdir -p "$CM_BUILD_DIR/build/artifacts" "$CM_BUILD_DIR/build/verification"
+          cp bazel-bin/Telegram/Telegram.ipa "$CM_BUILD_DIR/build/artifacts/WleGram.ipa"
+          ditto -x -k bazel-bin/Telegram/Telegram.ipa "$CM_BUILD_DIR/build/verification"
+          APP="$CM_BUILD_DIR/build/verification/Payload/Telegram.app"
+          lipo -verify_arch arm64 "$APP/Telegram"
+          python3 - "$APP" <<'PY'
+          import pathlib, sys
+          app = pathlib.Path(sys.argv[1])
+          binaries = [app / 'Telegram'] + list((app / 'Frameworks').glob('*.framework/*'))
+          if not any(p.is_file() and b'VoiceStudio' in p.read_bytes() for p in binaries):
+              raise SystemExit('VoiceStudio marker missing from app and frameworks')
+          print('VoiceStudio marker found.')
+          PY
+          codesign -dv "$APP" 2>&1 || true
+          echo 'Build verification only: fake signing does not permit installation on a physical iPhone.'
+    artifacts:
+      - build/artifacts/*.ipa
