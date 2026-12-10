@@ -204,28 +204,27 @@ public final class CoreMLRuntime: @unchecked Sendable {
     }
 
     /// Copy float samples into a multi-array, tiling or truncating to fit.
+    ///
+    /// `dataPointer` rather than `withUnsafeMutableBytes`: the latter is iOS 16, the app targets
+    /// 15. The array is only touched when it really holds float32, since the pointer is untyped.
     public static func fill(_ array: MLMultiArray, with samples: [Float]) {
+        guard array.dataType == .float32 else { return }
         let count = min(array.count, samples.count)
-        array.withUnsafeMutableBufferPointer { pointer in
-            guard let base = pointer.baseAddress else { return }
-            for i in 0 ..< count {
-                base[i] = NSNumber(value: samples[i])
-            }
-            for i in count ..< array.count {
-                base[i] = NSNumber(value: 0)
-            }
+        let base = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
+        for i in 0 ..< count {
+            base[i] = samples[i]
+        }
+        for i in count ..< array.count {
+            base[i] = 0
         }
     }
 
     /// Read a multi-array back out as floats.
     public static func samples(from array: MLMultiArray) -> [Float] {
-        var result = [Float](repeating: 0, count: array.count)
-        array.withUnsafeBufferPointer { pointer in
-            guard let base = pointer.baseAddress else { return }
-            for i in 0 ..< array.count {
-                result[i] = base[i].floatValue
-            }
+        guard array.dataType == .float32 else {
+            return [Float](repeating: 0, count: array.count)
         }
-        return result
+        let base = array.dataPointer.bindMemory(to: Float.self, capacity: array.count)
+        return Array(UnsafeBufferPointer(start: base, count: array.count))
     }
 }

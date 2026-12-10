@@ -123,9 +123,13 @@ public enum OggOpusCodec {
                 int16Buffer[i] = Int16(clamped * 32767.0)
             }
             let byteCount = count * MemoryLayout<Int16>.size
-            let written = int16Buffer.withUnsafeBufferPointer { pointer -> Bool in
+            // `writeFrame` takes a byte pointer, and the buffer holds `Int16`; rebound rather than
+            // cast so the pointer type matches what the Objective-C signature imports as.
+            let written = int16Buffer.withUnsafeMutableBufferPointer { pointer -> Bool in
                 guard let base = pointer.baseAddress else { return false }
-                return writer.writeFrame(UnsafeMutableRawPointer(mutating: base), frameByteCount: UInt(byteCount))
+                return base.withMemoryRebound(to: UInt8.self, capacity: byteCount) { bytes -> Bool in
+                    writer.writeFrame(bytes, frameByteCount: UInt(byteCount))
+                }
             }
             if !written {
                 throw OggOpusCodecError.encodeFailed
