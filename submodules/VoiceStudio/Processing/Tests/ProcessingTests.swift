@@ -111,7 +111,7 @@ extension ProcessingTests {
         var seed: UInt64 = 0x1234_5678
         for i in 0 ..< count {
             seed = seed &* 6364136203862100761 &+ 1
-            let noise = Float((seed >> 32) % 2000 - 1000) / 1000.0 * 0.03
+            let noise = Float(Int((seed >> 32) % 2000) - 1000) / 1000.0 * 0.03
             let tone = Float(sin(2.0 * Double.pi * 300.0 * Double(i) / sampleRate)) * 0.25
             output.append(tone + noise)
         }
