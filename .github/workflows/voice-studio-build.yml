@@ -94,6 +94,33 @@ jobs:
           echo "BUILD_NUMBER=${BUILD_NUMBER}" >> "$GITHUB_ENV"
           echo "APP_VERSION=${APP_VERSION}" >> "$GITHUB_ENV"
 
+      # The Telegram API credentials are the one piece of configuration that identifies the app to
+      # Telegram, so they are kept in repository secrets and written into the build's own copy of
+      # the configuration here — never into the repository, and never echoed: GitHub masks secret
+      # values in logs, and this step prints none of them. When the secrets are absent the
+      # repository's values are kept unchanged, so the job still builds a working app.
+      - name: Apply Telegram API credentials
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TG_API_ID:-}" ] || [ -z "${TG_API_HASH:-}" ]; then
+            echo "TG_API_ID/TG_API_HASH secrets are not set, keeping the repository's values"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json, os
+          path = os.path.join(os.environ["SOURCE_DIR"], "build-system", "appstore-configuration.json")
+          with open(path) as f:
+              config = json.load(f)
+          config["api_id"] = os.environ["TG_API_ID"]
+          config["api_hash"] = os.environ["TG_API_HASH"]
+          with open(path, "w") as f:
+              json.dump(config, f, indent="\t")
+          print("api_id/api_hash written from repository secrets")
+          PY
+
       # ---------------------------------------------------------------- step 4
       - name: Import codesigning (fake or repository secrets)
         env:
