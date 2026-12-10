@@ -96,6 +96,21 @@ workflows:
             xcrun metal -c -target air64-apple-ios15.0 -o /tmp/voice-studio-probe.air /tmp/voice-studio-probe.metal
           fi
           echo 'Metal toolchain can compile for iOS.'
+      - name: Expose sysctl and ccache to Bazel genrules
+        script: |
+          set -euo pipefail
+          # Bazel genrules run with PATH=/bin:/usr/bin:/usr/local/bin. The td build's
+          # CMake finds ccache on the host (Homebrew) at configure time but make cannot
+          # exec it, and sysctl lives in /usr/sbin. Link both into /usr/local/bin.
+          if [ ! -x /usr/local/bin/sysctl ]; then
+            sudo ln -sf /usr/sbin/sysctl /usr/local/bin/sysctl
+          fi
+          if ! command -v ccache >/dev/null 2>&1; then
+            brew install ccache
+          fi
+          sudo ln -sf "$(command -v ccache)" /usr/local/bin/ccache
+          /usr/local/bin/sysctl -n hw.ncpu
+          /usr/local/bin/ccache --version | head -1
       - name: Build Telegram for arm64
         script: |
           set -euo pipefail
