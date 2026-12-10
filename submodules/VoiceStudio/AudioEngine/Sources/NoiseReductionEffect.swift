@@ -157,7 +157,7 @@ public final class NoiseReductionEffect: AudioEffect {
                 splitReal.withUnsafeMutableBufferPointer { realPointer in
                     splitImag.withUnsafeMutableBufferPointer { imagPointer in
                         var split = DSPSplitComplex(realp: realPointer.baseAddress!, imagp: imagPointer.baseAddress!)
-                        pointer.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { complexPointer in
+                        pointer.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { complexPointer in
                             vDSP_ctoz(complexPointer, 2, &split, 1, vDSP_Length(fftSize / 2))
                         }
                         vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
@@ -252,7 +252,7 @@ public final class NoiseReductionEffect: AudioEffect {
                 splitReal.withUnsafeMutableBufferPointer { realPointer in
                     splitImag.withUnsafeMutableBufferPointer { imagPointer in
                         var split = DSPSplitComplex(realp: realPointer.baseAddress!, imagp: imagPointer.baseAddress!)
-                        pointer.withMemoryRebound(to: DSPComplex.self, capacity: binCount) { complexPointer in
+                        pointer.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: binCount) { complexPointer in
                             vDSP_ctoz(complexPointer, 2, &split, 1, vDSP_Length(binCount))
                         }
                         vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_FORWARD))
