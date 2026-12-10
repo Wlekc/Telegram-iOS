@@ -336,7 +336,7 @@ extension PeerInfoScreenNode {
             }
             push(self.context.sharedContext.makeWalletScreen(context: self.context))
         case .voiceStudio:
-            push(VoiceStudioTelegramIntegration.shared.makeSettingsScreen(context: self.context))
+            push(VoiceStudio.shared.makeSettingsScreen(context: self.context))
         }
     }
 
