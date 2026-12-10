@@ -279,10 +279,16 @@ public final class PitchShiftEffect: AudioEffect {
 
             var inverseReal = warpedReal
             var inverseImag = warpedImag
+            var timeDomain = [Float](repeating: 0, count: fftSize)
             inverseReal.withUnsafeMutableBufferPointer { realPointer in
                 inverseImag.withUnsafeMutableBufferPointer { imagPointer in
                     var split = DSPSplitComplex(realp: realPointer.baseAddress!, imagp: imagPointer.baseAddress!)
                     vDSP_fft_zrip(setup, &split, 1, log2n, FFTDirection(FFT_INVERSE))
+                    timeDomain.withUnsafeMutableBufferPointer { timePointer in
+                        timePointer.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: fftSize / 2) { complexPointer in
+                            vDSP_ztoc(&split, 1, complexPointer, 2, vDSP_Length(fftSize / 2))
+                        }
+                    }
                 }
             }
 
@@ -290,7 +296,7 @@ public final class PitchShiftEffect: AudioEffect {
             for i in 0 ..< fftSize {
                 let target = position + i
                 if target < output.count {
-                    output[target] += inverseReal[i] * window[i] / Float(fftSize)
+                    output[target] += timeDomain[i] * window[i] / Float(fftSize)
                 }
             }
 

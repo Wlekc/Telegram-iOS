@@ -15,14 +15,14 @@ final class ModelManagerTests: XCTestCase {
 
     private func sha256(_ text: String) -> String {
         var context = SHA256Context()
-        text.utf8.withUnsafeBytes { buffer in
+        Data(text.utf8).withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            context.update(data: base, count: buffer.count)
+            context.update(data: base.assumingMemoryBound(to: UInt8.self), count: buffer.count)
         }
         var digest = Data(count: 32)
         digest.withUnsafeMutableBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            context.finalize(digest: base)
+            context.finalize(digest: base.assumingMemoryBound(to: UInt8.self))
         }
         return digest.map { String(format: "%02x", $0) }.joined()
     }
@@ -45,7 +45,7 @@ final class ModelManagerTests: XCTestCase {
     // MARK: - Import gate
 
     func testImportRefusesOversizeFile() {
-        let limits = ModelManager.Limits()
+        var limits = ModelManager.Limits()
         limits.maximumModelBytes = 1024
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("voice-studio-oversize-\(UUID().uuidString.lowercased())")
         let manager = ModelManager(directory: directory, limits: limits)
@@ -68,7 +68,7 @@ final class ModelManagerTests: XCTestCase {
     func testImportedModelIsInertUntilLicenceAccepted() {
         let manager = self.manager()
         let source = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).mlmodelc")
-        try? FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
+        _ = FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
 
         var imported: ModelDescriptor?
         _ = manager.importModel(from: source).start(next: { model in
@@ -87,7 +87,7 @@ final class ModelManagerTests: XCTestCase {
     func testAcceptingLicenceMakesModelUsable() {
         let manager = self.manager()
         let source = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).mlmodelc")
-        try? FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
+        _ = FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
 
         var imported: ModelDescriptor?
         _ = manager.importModel(from: source).start(next: { model in
@@ -103,7 +103,7 @@ final class ModelManagerTests: XCTestCase {
     func testDeleteRemovesFromIndex() {
         let manager = self.manager()
         let source = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).mlmodelc")
-        try? FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
+        _ = FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
 
         var imported: ModelDescriptor?
         _ = manager.importModel(from: source).start(next: { model in
