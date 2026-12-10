@@ -5,6 +5,8 @@ workflows:
     max_build_duration: 120
     environment:
       xcode: "27.1"
+      groups:
+        - Telegram
       vars:
         BAZEL_USER_ROOT: /private/var/tmp/_bazel_voice_studio
     scripts:
