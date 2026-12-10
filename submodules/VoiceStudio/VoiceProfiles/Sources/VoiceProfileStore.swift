@@ -1,5 +1,6 @@
 import Foundation
 import SwiftSignalKit
+import VoiceStudioAudioEngine
 
 public enum VoiceProfileError: Error, Equatable {
     case notFound
