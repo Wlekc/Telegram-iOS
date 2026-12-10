@@ -7,6 +7,7 @@ import plistlib
 import argparse
 import subprocess
 import base64
+import datetime
 
 from BuildEnvironment import run_executable_with_output, check_run_system
 
@@ -117,6 +118,15 @@ def process_provisioning_profile(source, destination, certificate_data, signing_
 
     # Remove the DER-Encoded-Profile (signature)
     run_executable_with_output('plutil', arguments=['-remove', 'DER-Encoded-Profile', parsed_plist_file])
+
+    # Refresh the validity window: the source profiles are templates copied from real
+    # provisioning profiles, whose one-year expiry would otherwise outlive the fake
+    # signing certificate (valid to 2030) and fail rules_apple's expiry check.
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    expiration = now + datetime.timedelta(days=3650)
+    date_format = '%Y-%m-%dT%H:%M:%SZ'
+    run_executable_with_output('plutil', arguments=['-replace', 'CreationDate', '-date', now.strftime(date_format), parsed_plist_file], check_result=True)
+    run_executable_with_output('plutil', arguments=['-replace', 'ExpirationDate', '-date', expiration.strftime(date_format), parsed_plist_file], check_result=True)
 
     # Sign with the certificate from the temporary keychain
     run_executable_with_output('security', arguments=[

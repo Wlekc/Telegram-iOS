@@ -33,6 +33,19 @@ workflows:
           set -euo pipefail
           cd "$SOURCE_DIR"
           python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 - <<'PY'
+          import os, shutil, sys
+          sys.path.insert(0, 'build-system/Make')
+          import GenerateProfiles
+          source = 'build-system/fake-codesigning/profiles'
+          generated = '/tmp/voice-studio-fake-profiles'
+          shutil.rmtree(generated, ignore_errors=True)
+          os.makedirs(generated)
+          GenerateProfiles.generate_provisioning_profiles(source_path=source, destination_path=generated, certs_path='build-system/fake-codesigning/certs')
+          for name in os.listdir(generated):
+              shutil.copyfile(os.path.join(generated, name), os.path.join(source, name))
+          print('Regenerated fake provisioning profiles with refreshed validity dates.')
+          PY
       - name: Compile Voice Studio host modules
         script: |
           set -euo pipefail
