@@ -21,7 +21,7 @@ public enum OggOpusCodecError: Error, Equatable {
 
 public struct DecodedAudio {
     /// Mono, non-interleaved float samples normalised to -1...1.
-    public let samples: [Float]
+    public var samples: [Float]
     /// The rate the source stream declared. Voice messages are 48 kHz; anything else is resampled
     /// by the caller, never here.
     public let sampleRate: Double
