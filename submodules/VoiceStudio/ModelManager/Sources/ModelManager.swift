@@ -1,6 +1,7 @@
 import Foundation
 import SwiftSignalKit
 import CoreML
+import VoiceStudioCoreMLRuntime
 
 public enum ModelManagerError: Error, Equatable {
     case fileNotFound
@@ -90,7 +91,7 @@ public final class ModelManager: @unchecked Sendable {
     private let modelsDirectory: URL
     private let indexURL: URL
     private var index: [String: ModelDescriptor] = [:]
-    private var activeDownloads: [String: URLSessionDataTask] = [:]
+    private var activeDownloads: [String: URLSessionDownloadTask] = [:]
 
     public init(directory: URL? = nil, limits: Limits = Limits(), runtime: CoreMLRuntime = CoreMLRuntime()) {
         self.limits = limits
@@ -212,58 +213,58 @@ public final class ModelManager: @unchecked Sendable {
     public func importModel(from sourceURL: URL, displayName: String? = nil, licenseText: String? = nil, source: String? = nil) -> Signal<ModelDescriptor, ModelManagerError> {
         return Signal { [weak self] observer in
             guard let self = self else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let fileManager = self.fileManager
             guard fileManager.fileExists(atPath: sourceURL.path) else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             guard let attributes = try? fileManager.attributesOfItem(atPath: sourceURL.path),
                   let fileSize = attributes[.size] as? Int64 else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             guard fileSize <= self.limits.maximumModelBytes else {
-                observer(.error(.tooLarge(limit: self.limits.maximumModelBytes, actual: fileSize)))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.tooLarge(limit: self.limits.maximumModelBytes, actual: fileSize))
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             // Refuse before copying if the copy would leave the device without breathing room.
             guard self.hasRoom(for: fileSize) else {
-                observer(.error(.storageUnavailable))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.storageUnavailable)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             guard let format = Self.format(of: sourceURL) else {
-                observer(.error(.unsupportedFormat))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.unsupportedFormat)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let checksum: String
             do {
                 checksum = try self.sha256(of: sourceURL)
             } catch {
-                observer(.error(.downloadFailed))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.downloadFailed)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             // Same bytes already imported: return the existing entry rather than duplicating it.
             if let existing = self.queue.sync(execute: { self.index.values.first(where: { $0.checksum == checksum }) }) {
-                observer(.next(existing))
-                observer(.completed())
-                return Disposables.create()
+                observer.putNext(existing)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let identifier = UUID().uuidString.lowercased()
@@ -273,9 +274,9 @@ public final class ModelManager: @unchecked Sendable {
                 try fileManager.createDirectory(at: self.modelsDirectory, withIntermediateDirectories: true)
                 try fileManager.copyItem(at: sourceURL, to: destination)
             } catch {
-                observer(.error(.storageUnavailable))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.storageUnavailable)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let descriptor = ModelDescriptor(
@@ -295,9 +296,9 @@ public final class ModelManager: @unchecked Sendable {
                 self.saveIndex()
             }
 
-            observer(.next(descriptor))
-            observer(.completed())
-            return Disposables.create()
+            observer.putNext(descriptor)
+            observer.putCompletion()
+            return EmptyDisposable
         }
     }
 
@@ -312,17 +313,17 @@ public final class ModelManager: @unchecked Sendable {
     public func downloadModel(from url: URL, displayName: String? = nil, licenseText: String? = nil, progress: ((Float) -> Void)? = nil) -> Signal<ModelDescriptor, ModelManagerError> {
         return Signal { [weak self] observer in
             guard let self = self else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             guard url.scheme?.lowercased() == "https" else {
                 // Plain http would put the request in the clear; a model download is not worth
                 // weakening that for.
-                observer(.error(.downloadRejected))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.downloadRejected)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let identifier = UUID().uuidString.lowercased()
@@ -332,59 +333,56 @@ public final class ModelManager: @unchecked Sendable {
             do {
                 try self.fileManager.createDirectory(at: self.modelsDirectory, withIntermediateDirectories: true)
             } catch {
-                observer(.error(.storageUnavailable))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.storageUnavailable)
+                observer.putCompletion()
+                return EmptyDisposable
             }
-
-            let expectedLength = url.isFileURL ? nil : nil
-            _ = expectedLength
 
             var request = URLRequest(url: url)
             request.timeoutInterval = 60
 
             let task = URLSession.shared.downloadTask(with: request) { [weak self] tempURL, response, error in
                 guard let self = self else {
-                    observer(.error(.downloadFailed))
-                    observer(.completed())
+                    observer.putError(.downloadFailed)
+                    observer.putCompletion()
                     return
                 }
                 defer {
-                    self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
+                    _ = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
                 }
 
                 if error != nil {
                     try? self.fileManager.removeItem(at: temporary)
-                    observer(.error(.downloadFailed))
-                    observer(.completed())
+                    observer.putError(.downloadFailed)
+                    observer.putCompletion()
                     return
                 }
 
                 if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
                     try? self.fileManager.removeItem(at: temporary)
-                    observer(.error(.downloadRejected))
-                    observer(.completed())
+                    observer.putError(.downloadRejected)
+                    observer.putCompletion()
                     return
                 }
 
                 guard let tempURL = tempURL else {
-                    observer(.error(.downloadFailed))
-                    observer(.completed())
+                    observer.putError(.downloadFailed)
+                    observer.putCompletion()
                     return
                 }
 
                 let size = ((try? self.fileManager.attributesOfItem(atPath: tempURL.path)[.size] as? Int64) ?? nil) ?? 0
                 guard size <= self.limits.maximumDownloadBytes else {
                     try? self.fileManager.removeItem(at: tempURL)
-                    observer(.error(.tooLarge(limit: self.limits.maximumDownloadBytes, actual: size)))
-                    observer(.completed())
+                    observer.putError(.tooLarge(limit: self.limits.maximumDownloadBytes, actual: size))
+                    observer.putCompletion()
                     return
                 }
 
                 guard self.hasRoom(for: size) else {
                     try? self.fileManager.removeItem(at: tempURL)
-                    observer(.error(.storageUnavailable))
-                    observer(.completed())
+                    observer.putError(.storageUnavailable)
+                    observer.putCompletion()
                     return
                 }
 
@@ -392,15 +390,15 @@ public final class ModelManager: @unchecked Sendable {
                 do {
                     try self.fileManager.moveItem(at: tempURL, to: temporary)
                 } catch {
-                    observer(.error(.storageUnavailable))
-                    observer(.completed())
+                    observer.putError(.storageUnavailable)
+                    observer.putCompletion()
                     return
                 }
 
                 guard let format = Self.format(of: temporary) else {
                     try? self.fileManager.removeItem(at: temporary)
-                    observer(.error(.unsupportedFormat))
-                    observer(.completed())
+                    observer.putError(.unsupportedFormat)
+                    observer.putCompletion()
                     return
                 }
 
@@ -409,23 +407,23 @@ public final class ModelManager: @unchecked Sendable {
                     checksum = try self.sha256(of: temporary)
                 } catch {
                     try? self.fileManager.removeItem(at: temporary)
-                    observer(.error(.checksumMismatch))
-                    observer(.completed())
+                    observer.putError(.checksumMismatch)
+                    observer.putCompletion()
                     return
                 }
 
                 if let existing = self.queue.sync(execute: { self.index.values.first(where: { $0.checksum == checksum }) }) {
                     try? self.fileManager.removeItem(at: temporary)
-                    observer(.next(existing))
-                    observer(.completed())
+                    observer.putNext(existing)
+                    observer.putCompletion()
                     return
                 }
 
                 do {
                     try self.fileManager.moveItem(at: temporary, to: destination)
                 } catch {
-                    observer(.error(.storageUnavailable))
-                    observer(.completed())
+                    observer.putError(.storageUnavailable)
+                    observer.putCompletion()
                     return
                 }
 
@@ -447,23 +445,23 @@ public final class ModelManager: @unchecked Sendable {
                 }
 
                 progress?(1.0)
-                observer(.next(descriptor))
-                observer(.completed())
+                observer.putNext(descriptor)
+                observer.putCompletion()
             }
 
             self.queue.sync { self.activeDownloads[identifier] = task }
             task.resume()
 
-            return Disposables.create { [weak self] in
+            return ActionDisposable { [weak self] in
                 task.cancel()
-                self?.queue.sync { self?.activeDownloads.removeValue(forKey: identifier) }
+                _ = self?.queue.sync { self?.activeDownloads.removeValue(forKey: identifier) }
                 try? self?.fileManager.removeItem(at: temporary)
             }
         }
     }
 
     public func cancelDownload(identifier: String) {
-        let task = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
+        let task = _ = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
         task?.cancel()
     }
 
@@ -528,28 +526,28 @@ public final class ModelManager: @unchecked Sendable {
     public func loadModel(identifier: String, computePreference: CoreMLRuntime.ComputePreference = .automatic) -> Signal<CoreMLRuntime.LoadedModel, ModelManagerError> {
         return Signal { [weak self] observer in
             guard let self = self else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             guard let descriptor = self.queue.sync(execute: { self.index[identifier] }) else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             guard descriptor.licenseAccepted else {
-                observer(.error(.noLicenseAccepted))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.noLicenseAccepted)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let storedURL = self.modelsDirectory.appendingPathComponent(identifier)
             guard self.fileManager.fileExists(atPath: storedURL.path) else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             let executableURL: URL
@@ -560,20 +558,20 @@ public final class ModelManager: @unchecked Sendable {
                 do {
                     executableURL = try self.runtime.compileModel(at: storedURL, to: self.modelsDirectory.appendingPathComponent("compiled"))
                 } catch {
-                    observer(.error(.compilationFailed))
-                    observer(.completed())
-                    return Disposables.create()
+                    observer.putError(.compilationFailed)
+                    observer.putCompletion()
+                    return EmptyDisposable
                 }
             }
 
             do {
                 let loaded = try self.runtime.loadModel(identifier: identifier, at: executableURL, computePreference: computePreference)
-                observer(.next(loaded))
+                observer.putNext(loaded)
             } catch {
-                observer(.error(.incompatibleModel))
+                observer.putError(.incompatibleModel)
             }
-            observer(.completed())
-            return Disposables.create()
+            observer.putCompletion()
+            return EmptyDisposable
         }
     }
 
@@ -582,9 +580,9 @@ public final class ModelManager: @unchecked Sendable {
     public func deleteModel(identifier: String) -> Signal<Bool, ModelManagerError> {
         return Signal { [weak self] observer in
             guard let self = self else {
-                observer(.error(.fileNotFound))
-                observer(.completed())
-                return Disposables.create()
+                observer.putError(.fileNotFound)
+                observer.putCompletion()
+                return EmptyDisposable
             }
 
             self.cancelDownload(identifier: identifier)
@@ -600,9 +598,9 @@ public final class ModelManager: @unchecked Sendable {
                 self.saveIndex()
             }
 
-            observer(.next(true))
-            observer(.completed())
-            return Disposables.create()
+            observer.putNext(true)
+            observer.putCompletion()
+            return EmptyDisposable
         }
     }
 
