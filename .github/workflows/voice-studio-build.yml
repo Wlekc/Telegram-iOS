@@ -33,7 +33,9 @@ permissions:
 jobs:
   build:
     name: Build Telegram with Voice Studio
-    runs-on: macos-27
+    # xcode-27 is the GitHub-hosted arm64 macOS image with Xcode 27 preinstalled.
+    # There is no "macos-27" label — a job using it queues forever with no runner.
+    runs-on: xcode-27
     timeout-minutes: 240
 
     steps:
