@@ -222,7 +222,7 @@ public final class PitchShiftEffect: AudioEffect {
         let hop = fftSize / 4
         let log2n = vDSP_Length(log2(Float(fftSize)))
 
-        var setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
+        let setup = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2))!
         defer { vDSP_destroy_fftsetup(setup) }
 
         var output = [Float](repeating: 0, count: input.count + fftSize)

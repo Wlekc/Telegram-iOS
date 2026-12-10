@@ -124,7 +124,7 @@ public final class NoiseReductionEffect: AudioEffect {
         // --- Stage 2: spectral subtraction ---
         guard amount > 0.001, samples.count >= fftSize else { return }
 
-        var setup = vDSP_create_fftsetup(vDSP_Length(log2(Float(fftSize))), FFTRadix(kFFTRadix2))!
+        let setup = vDSP_create_fftsetup(vDSP_Length(log2(Float(fftSize))), FFTRadix(kFFTRadix2))!
         defer { vDSP_destroy_fftsetup(setup) }
         let log2n = vDSP_Length(log2(Float(fftSize)))
 
@@ -237,7 +237,7 @@ public final class NoiseReductionEffect: AudioEffect {
         var window = [Float](repeating: 0, count: fftSize)
         vDSP_hann_window(&window, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
 
-        var setup = vDSP_create_fftsetup(vDSP_Length(log2(Float(fftSize))), FFTRadix(kFFTRadix2))!
+        let setup = vDSP_create_fftsetup(vDSP_Length(log2(Float(fftSize))), FFTRadix(kFFTRadix2))!
         defer { vDSP_destroy_fftsetup(setup) }
         let log2n = vDSP_Length(log2(Float(fftSize)))
 
