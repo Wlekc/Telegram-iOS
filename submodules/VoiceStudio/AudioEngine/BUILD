@@ -13,10 +13,10 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    sdk_frameworks = [
-        "AVFoundation",
-        "Accelerate",
-        "Foundation",
+    linkopts = [
+        "-framework", "AVFoundation",
+        "-framework", "Accelerate",
+        "-framework", "Foundation",
     ],
     visibility = [
         "//visibility:public",

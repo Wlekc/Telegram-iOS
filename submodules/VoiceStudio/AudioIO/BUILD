@@ -15,8 +15,8 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    sdk_frameworks = [
-        "Foundation",
+    linkopts = [
+        "-framework", "Foundation",
     ],
     deps = [
         "//submodules/OpusBinding:OpusBinding",

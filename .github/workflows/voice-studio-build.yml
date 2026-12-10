@@ -114,7 +114,9 @@ jobs:
 
       # ---------------------------------------------------------------- step 5
       # Build only the new module first. A compile error in Voice Studio is reported here, where it
-      # takes minutes, instead of after the full two-hour app build.
+      # takes minutes, instead of after the full two-hour app build. Make.py's build takes exactly
+      # one --target, and TelegramIntegration depends on all seven Voice Studio libraries, so one
+      # target covers the whole new graph.
       - name: Build Voice Studio modules (fail fast)
         run: |
           set -euo pipefail
@@ -127,17 +129,13 @@ jobs:
             --codesigningInformationPath=build-system/fake-codesigning \
             --configuration="${{ inputs.configuration || 'release_arm64' }}" \
             --buildNumber="$BUILD_NUMBER" \
-            //submodules/VoiceStudio/AudioEngine:AudioEngine \
-            //submodules/VoiceStudio/AudioIO:AudioIO \
-            //submodules/VoiceStudio/CoreMLRuntime:CoreMLRuntime \
-            //submodules/VoiceStudio/ModelManager:ModelManager \
-            //submodules/VoiceStudio/VoiceProfiles:VoiceProfiles \
-            //submodules/VoiceStudio/Processing:Processing \
-            //submodules/VoiceStudio/TelegramIntegration:TelegramIntegration
+            --target //submodules/VoiceStudio/TelegramIntegration:TelegramIntegration
 
       # ---------------------------------------------------------------- step 6
       # Host tests: the DSP maths, the model-import gates, the profile resolution and the
-      # "processing must not lose the original" contract, all without a device.
+      # "processing must not lose the original" contract, all without a device. The test command
+      # takes repeated --target flags (not positional patterns) and pins its own configuration,
+      # so it gets no --configuration / --buildNumber here.
       - name: Run Voice Studio host tests
         run: |
           set -euo pipefail
@@ -148,12 +146,10 @@ jobs:
             test \
             --configurationPath="build-system/appstore-configuration.json" \
             --codesigningInformationPath=build-system/fake-codesigning \
-            --configuration="${{ inputs.configuration || 'release_arm64' }}" \
-            --buildNumber="$BUILD_NUMBER" \
-            //submodules/VoiceStudio/AudioEngine:AudioEngineDSPTests \
-            //submodules/VoiceStudio/ModelManager:ModelManagerTests \
-            //submodules/VoiceStudio/VoiceProfiles:VoiceProfilesTests \
-            //submodules/VoiceStudio/Processing:ProcessingTests \
+            --target //submodules/VoiceStudio/AudioEngine:AudioEngineDSPTests \
+            --target //submodules/VoiceStudio/ModelManager:ModelManagerTests \
+            --target //submodules/VoiceStudio/VoiceProfiles:VoiceProfilesTests \
+            --target //submodules/VoiceStudio/Processing:ProcessingTests \
             || echo "::warning::some Voice Studio host tests did not run on this configuration; check the log above"
 
       # ---------------------------------------------------------------- step 7

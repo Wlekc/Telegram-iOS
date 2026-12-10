@@ -9,9 +9,9 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    sdk_frameworks = [
-        "UIKit",
-        "Foundation",
+    linkopts = [
+        "-framework", "UIKit",
+        "-framework", "Foundation",
     ],
     deps = [
         "//submodules/SSignalKit/SwiftSignalKit",

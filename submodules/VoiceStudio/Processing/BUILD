@@ -9,10 +9,10 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
-    sdk_frameworks = [
-        "CoreML",
-        "Accelerate",
-        "Foundation",
+    linkopts = [
+        "-framework", "CoreML",
+        "-framework", "Accelerate",
+        "-framework", "Foundation",
     ],
     deps = [
         "//submodules/VoiceStudio/AudioEngine:AudioEngine",
