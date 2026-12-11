@@ -27,6 +27,7 @@ swift_library(
         "//submodules/VoiceStudio/ModelManager:ModelManager",
         "//submodules/VoiceStudio/VoiceProfiles:VoiceProfiles",
         "//submodules/VoiceStudio/Processing:Processing",
+        "//submodules/VoiceStudio/RVCOnnx:RVCOnnx",
     ],
     visibility = [
         "//visibility:public",

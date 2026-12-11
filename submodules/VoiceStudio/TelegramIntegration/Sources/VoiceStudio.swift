@@ -5,6 +5,7 @@ import VoiceStudioAudioIO
 import VoiceStudioModelManager
 import VoiceStudioVoiceProfiles
 import VoiceStudioProcessing
+import VoiceStudioRVCOnnx
 
 /// What a recording goes through before it is sent. `.effect` (the default) applies the resolved
 /// profile's pitch/formant/volume; `.character` runs the selected ONNX voice model; `.original`
@@ -55,7 +56,12 @@ public final class VoiceStudio: @unchecked Sendable {
         self.profiles = profiles
         self.models = models
         let configuration = AudioEngine.Configuration()
-        self.processor = VoiceMessageProcessor(configuration: configuration)
+        self.processor = VoiceMessageProcessor(
+            configuration: configuration,
+            characterConverter: { request, samples, sampleRate in
+                RVCOnnxConverter.convert(samples: samples, sampleRate: sampleRate, request: request)
+            }
+        )
     }
 
     // MARK: - On/off

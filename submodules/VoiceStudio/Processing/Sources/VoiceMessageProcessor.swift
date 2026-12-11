@@ -3,6 +3,21 @@ import VoiceStudioAudioEngine
 import VoiceStudioAudioIO
 import VoiceStudioVoiceProfiles
 
+/// Everything one character-voice conversion needs, assembled by the coordinator at processing
+/// time and thrown away right after: where the model lives, its optional retrieval index, and
+/// the pitch transpose in semitones (the resolved profile's pitch setting).
+public struct CharacterModelRequest {
+    public let modelURL: URL
+    public let indexURL: URL?
+    public let pitchSemitones: Float
+
+    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float) {
+        self.modelURL = modelURL
+        self.indexURL = indexURL
+        self.pitchSemitones = pitchSemitones
+    }
+}
+
 /// Turns a Telegram voice message into its Voice Studio version.
 ///
 /// This is the one place the whole pipeline is expressed as a contract: take the original bytes and
@@ -75,9 +90,14 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
     }
 
     public let configuration: AudioEngine.Configuration
+    /// The ONNX character conversion, injected by the app layer. It lives outside this module
+    /// so the host tests (macOS) never link the iOS ONNX Runtime xcframework; when nil, a
+    /// character request fails soft to the original bytes.
+    private let characterConverter: ((CharacterModelRequest, [Float], Double) -> [Float]?)?
 
-    public init(configuration: AudioEngine.Configuration = AudioEngine.Configuration()) {
+    public init(configuration: AudioEngine.Configuration = AudioEngine.Configuration(), characterConverter: ((CharacterModelRequest, [Float], Double) -> [Float]?)? = nil) {
         self.configuration = configuration
+        self.characterConverter = characterConverter
     }
 
     /// Process one voice message.
@@ -132,7 +152,8 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
         // inside the converter. Any failure is the original bytes plus a message, never a
         // partial conversion. The profile's volume (only) still applies afterwards.
         if let characterModel = input.characterModel {
-            guard let converted = RVCConverter.convert(samples: decoded.samples, sampleRate: decoded.sampleRate, request: characterModel) else {
+            guard let converter = self.characterConverter,
+                  let converted = converter(characterModel, decoded.samples, decoded.sampleRate) else {
                 return failure(.processingFailed, "The character voice model could not process this recording; the original will be sent.")
             }
             var samples = converted

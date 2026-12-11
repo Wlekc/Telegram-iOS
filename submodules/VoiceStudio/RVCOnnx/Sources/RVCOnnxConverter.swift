@@ -1,22 +1,7 @@
 import Foundation
 import Accelerate
-import VoiceStudioAudioEngine
 import VoiceStudioOnnxRuntime
-
-/// Everything one character-voice conversion needs, assembled by the coordinator at processing
-/// time and thrown away right after: where the model lives, its optional retrieval index, and
-/// the pitch transpose in semitones (the resolved profile's pitch setting).
-public struct CharacterModelRequest {
-    public let modelURL: URL
-    public let indexURL: URL?
-    public let pitchSemitones: Float
-
-    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float) {
-        self.modelURL = modelURL
-        self.indexURL = indexURL
-        self.pitchSemitones = pitchSemitones
-    }
-}
+import VoiceStudioProcessing
 
 /// Runs a recording through an ONNX character-voice graph.
 ///
@@ -31,7 +16,7 @@ public struct CharacterModelRequest {
 /// * every failure returns nil, and the processor then sends the original bytes. A model that
 ///   does not fit this runner (extra required inputs, non-float output, ...) is a nil here,
 ///   never a crash and never mangled audio.
-public enum RVCConverter {
+public enum RVCOnnxConverter {
     /// Longest stretch handed to the graph in one inference, in seconds.
     public static let segmentSeconds: Double = 30
     /// Crossfade length at segment joins, in seconds.

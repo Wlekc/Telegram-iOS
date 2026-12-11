@@ -21,7 +21,7 @@ objc_library(
         "-std=c++17",
     ],
     deps = [
-        "@onnxruntime_pod//:onnxruntime",
+        "//third-party/onnxruntime:onnxruntime",
     ],
     sdk_frameworks = [
         "Foundation",

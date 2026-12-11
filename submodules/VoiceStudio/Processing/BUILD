@@ -16,7 +16,6 @@ swift_library(
     deps = [
         "//submodules/VoiceStudio/AudioEngine:AudioEngine",
         "//submodules/VoiceStudio/AudioIO:AudioIO",
-        "//submodules/VoiceStudio/OnnxRuntime:OnnxRuntime",
         "//submodules/VoiceStudio/VoiceProfiles:VoiceProfiles",
     ],
     visibility = [
