@@ -26,8 +26,8 @@ bool IsF0InputName(const std::string &name) {
 }
 
 /// Element count of a fixed-shape tensor input, or -1 when any dimension is dynamic.
-int64_t FixedElementCount(Ort::Session &session, const std::string &name) {
-  Ort::TypeInfo typeInfo = session.GetInputTypeInfo(name.c_str());
+int64_t FixedElementCount(Ort::Session &session, size_t index) {
+  Ort::TypeInfo typeInfo = session.GetInputTypeInfo(index);
   auto shapeInfo = typeInfo.GetTensorTypeAndShapeInfo();
   int64_t count = 1;
   for (int64_t dim : shapeInfo.GetShape()) {
@@ -52,18 +52,21 @@ Ort::SessionOptions MakeSessionOptions() {
 
 struct VSOnnxSession {
   Ort::Env env;
+  Ort::AllocatorWithDefaultOptions allocator;
   Ort::SessionOptions options;
   Ort::Session session;
   std::vector<std::string> inputNames;
 
   explicit VSOnnxSession(const char *modelPath)
       : env(ORT_LOGGING_LEVEL_WARNING, "VoiceStudioOnnx"),
+        allocator(),
         options(MakeSessionOptions()),
         session(env, modelPath, options) {
     const size_t count = session.GetInputCount();
     inputNames.reserve(count);
     for (size_t i = 0; i < count; i++) {
-      inputNames.push_back(session.GetInputName(i));
+      Ort::AllocatedStringPtr allocatedName = session.GetInputNameAllocated(i, allocator);
+      inputNames.emplace_back(allocatedName.get());
     }
   }
 };
@@ -157,12 +160,17 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
     // else required that we cannot honestly feed (content features, speaker embeddings...).
     const std::string *audioName = nullptr;
     const std::string *f0Name = nullptr;
+    size_t audioIndex = 0;
+    size_t f0Index = 0;
     std::string unsupported;
-    for (const std::string &name : session->inputNames) {
+    for (size_t inputIndex = 0; inputIndex < session->inputNames.size(); inputIndex++) {
+      const std::string &name = session->inputNames[inputIndex];
       if (audioName == nullptr && IsAudioInputName(name)) {
         audioName = &name;
+        audioIndex = inputIndex;
       } else if (f0Name == nullptr && IsF0InputName(name)) {
         f0Name = &name;
+        f0Index = inputIndex;
       } else if (!unsupported.empty()) {
         unsupported += ", ";
         unsupported += name;
@@ -189,7 +197,7 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
     const float *audioData = audio;
     int64_t audioElements = audio_count;
     std::vector<int64_t> audioShape;
-    const int64_t fixedAudio = FixedElementCount(session->session, *audioName);
+    const int64_t fixedAudio = FixedElementCount(session->session, audioIndex);
     if (fixedAudio > 0) {
       paddedAudio.assign(static_cast<size_t>(fixedAudio), 0.0f);
       const int64_t copied = std::min(fixedAudio, audio_count);
@@ -216,7 +224,7 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
     if (f0Name != nullptr && f0 != nullptr && f0_count > 0) {
       const float *f0Data = f0;
       int64_t f0Elements = f0_count;
-      const int64_t fixedF0 = FixedElementCount(session->session, *f0Name);
+      const int64_t fixedF0 = FixedElementCount(session->session, f0Index);
       if (fixedF0 > 0) {
         paddedF0.assign(static_cast<size_t>(fixedF0), 0.0f);
         const int64_t copied = std::min(fixedF0, f0_count);
