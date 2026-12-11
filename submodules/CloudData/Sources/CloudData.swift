@@ -12,6 +12,15 @@ private enum FetchError {
 @available(iOS 10.0, *)
 private func fetchRawData(prefix: String) -> Signal<Data, FetchError> {
     return Signal { subscriber in
+        // `CKContainer.default()` traps when the app has no iCloud container
+        // entitlement (sideloaded builds signed with a personal/free certificate
+        // lose it). Without an ubiquity token there is no usable default
+        // container, so skip the fetch and let the caller fall back to seed DCs.
+        guard FileManager.default.ubiquityIdentityToken != nil else {
+            subscriber.putError(.networkUnavailable)
+            subscriber.putCompletion()
+            return EmptyDisposable
+        }
         let container = CKContainer.default()
         let publicDatabase = container.database(with: .public)
         let recordId = CKRecord.ID(recordName: "emergency-datacenter-\(prefix)")
