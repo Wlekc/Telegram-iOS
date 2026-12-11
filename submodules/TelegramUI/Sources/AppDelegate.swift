@@ -998,7 +998,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 }
             })
         }, requestSiriAuthorization: { completion in
-            if #available(iOS 10, *) {
+            // Without the com.apple.developer.siri entitlement (sideloaded builds on a
+            // free account) INPreferences raises an NSException instead of returning.
+            if buildConfig.isSiriEnabled, #available(iOS 10, *) {
                 INPreferences.requestSiriAuthorization { status in
                     if case .authorized = status {
                         completion(true)
