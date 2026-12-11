@@ -404,23 +404,6 @@
 		        </array>
 		    </dict>
 		</dict>
-		<dict>
-		    <key>UTTypeConformsTo</key>
-		    <array>
-		        <string>public.data</string>
-		    </array>
-		    <key>UTTypeDescription</key>
-		    <string>PyTorch Checkpoint</string>
-		    <key>UTTypeIdentifier</key>
-		    <string>org.telegram.Telegram-iOS.pth</string>
-		    <key>UTTypeTagSpecification</key>
-		    <dict>
-		        <key>public.filename-extension</key>
-		        <array>
-		            <string>pth</string>
-		        </array>
-		    </dict>
-		</dict>
 	</array>
 </dict>
 </plist>

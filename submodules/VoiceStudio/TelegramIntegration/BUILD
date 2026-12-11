@@ -28,7 +28,6 @@ swift_library(
         "//submodules/VoiceStudio/VoiceProfiles:VoiceProfiles",
         "//submodules/VoiceStudio/Processing:Processing",
         "//submodules/VoiceStudio/RVCOnnx:RVCOnnx",
-        "//third-party/ZipArchive:ZipArchive",
     ],
     visibility = [
         "//visibility:public",

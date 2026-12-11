@@ -136,29 +136,14 @@ public final class VoiceStudio: @unchecked Sendable {
             // No model selected (or it was deleted): say so and send the original. Falling back
             // to the effect silently would hide a configuration mistake the user can fix.
             guard let identifier = self.selectedCharacterModelIdentifier,
-                  let descriptor = self.models.model(identifier: identifier),
                   let modelURL = self.models.storedURL(for: identifier) else {
                 return originalResult(.processingFailed, "No character voice model is selected. Import one in Voice Studio settings; the original will be sent.")
             }
             let profile = self.profiles.resolve(forChat: peerId)
-            var hubertURL: URL?
-            var rmvpeURL: URL?
-            if descriptor.format == .converted {
-                // Converted voices run the three-stage pipeline and need the shared engine.
-                guard let engine = VoiceEngineStore.readyFiles() else {
-                    return originalResult(.processingFailed, "The voice engine is not downloaded yet. Download it in AI Models settings; the original will be sent.")
-                }
-                hubertURL = engine.hubertURL
-                rmvpeURL = engine.rmvpeURL
-            }
             let request = CharacterModelRequest(
                 modelURL: modelURL,
                 indexURL: self.models.indexStoredURL(for: identifier),
-                pitchSemitones: profile?.effect.pitchSemitones ?? 0,
-                hubertURL: hubertURL,
-                rmvpeURL: rmvpeURL,
-                modelSampleRate: descriptor.sampleRate > 0 ? descriptor.sampleRate : 48000,
-                indexRate: 0.75
+                pitchSemitones: profile?.effect.pitchSemitones ?? 0
             )
             let input = VoiceMessageProcessor.Input(
                 original: original,

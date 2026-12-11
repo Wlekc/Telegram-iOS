@@ -19,7 +19,6 @@ swift_library(
     deps = [
         "//submodules/VoiceStudio/OnnxRuntime:OnnxRuntime",
         "//submodules/VoiceStudio/Processing:Processing",
-        "//third-party/ZipArchive:ZipArchive",
     ],
     visibility = [
         "//visibility:public",
