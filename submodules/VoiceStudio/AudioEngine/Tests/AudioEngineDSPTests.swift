@@ -19,14 +19,15 @@ final class AudioEngineDSPTests: XCTestCase {
     /// for a pure tone at these shifts without pulling in an FFT assertion.
     private func dominantFrequency(_ samples: [Float]) -> Double {
         let mid = samples.count / 4
-        let slice = samples[mid ..< (samples.count - mid)]
+        let end = samples.count - mid
+        guard end > mid + 1 else { return 0 }
         var crossings = 0
-        for i in 1 ..< slice.count {
-            if (slice[i - 1] < 0 && slice[i] >= 0) || (slice[i - 1] >= 0 && slice[i] < 0) {
+        for i in (mid + 1) ..< end {
+            if (samples[i - 1] < 0 && samples[i] >= 0) || (samples[i - 1] >= 0 && samples[i] < 0) {
                 crossings += 1
             }
         }
-        let seconds = Double(slice.count) / self.sampleRate
+        let seconds = Double(end - mid) / self.sampleRate
         return Double(crossings) / 2.0 / seconds
     }
 

@@ -25,7 +25,7 @@ final class VoiceProfilesTests: XCTestCase {
     func testOnlyOneGlobalDefaultAtATime() throws {
         let store = self.store()
         let first = try store.save(VoiceProfile(name: "first", effect: VoiceEffectPreset.natural.settings, isGlobalDefault: true))
-        let second = try store.save(VoiceProfile(name: "second", effect: VoiceEffectPreset.podcast.settings, isGlobalDefault: true))
+        let second = try store.save(VoiceProfile(name: "second", effect: VoiceEffectPreset.deep.settings, isGlobalDefault: true))
 
         let defaults = store.all().filter { $0.isGlobalDefault }
         XCTAssertEqual(defaults.count, 1, "there must be exactly one global default")
@@ -43,7 +43,7 @@ final class VoiceProfilesTests: XCTestCase {
     func testBoundProfileOverridesDefault() {
         let store = self.store()
         let default_ = try! store.save(VoiceProfile(name: "default", effect: VoiceEffectPreset.natural.settings, isGlobalDefault: true))
-        let bound = try! store.save(VoiceProfile(name: "bound", effect: VoiceEffectPreset.radio.settings))
+        let bound = try! store.save(VoiceProfile(name: "bound", effect: VoiceEffectPreset.bright.settings))
         _ = default_
 
         store.bind(profileId: bound.id, toChat: "peer-9")
@@ -77,7 +77,7 @@ final class VoiceProfilesTests: XCTestCase {
         let store = VoiceProfileStore(directory: directory)
         let profile = try store.save(VoiceProfile(
             name: "reloaded",
-            effect: VoiceEffectPreset.radio.settings,
+            effect: VoiceEffectPreset.bright.settings,
             modelIdentifier: "model-x",
             mode: .quick,
             isGlobalDefault: true

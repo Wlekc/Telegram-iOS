@@ -322,10 +322,13 @@ public enum PitchShifter {
         var haveTail = false
 
         while Int(inputPosition) + grain < input.count {
-            let start = Int(inputPosition)
+            let start = max(0, min(Int(inputPosition), input.count))
             var grainBuffer = [Float](repeating: 0, count: grain)
             for i in 0 ..< grain {
-                grainBuffer[i] = input[start + i] * window[i]
+                let index = start + i
+                if index < input.count {
+                    grainBuffer[i] = input[index] * window[i]
+                }
             }
 
             var offset = 0
@@ -372,10 +375,11 @@ public enum PitchShifter {
         }
 
         // Whatever input remains after the last full grain goes out unprocessed, so the stretch
-        // never silently drops the end of the recording.
-        let remainingStart = Int(inputPosition)
-        if remainingStart < input.count {
-            output.append(contentsOf: input[remainingStart...])
+        // never silently drops the end of the recording. Indexed loop, not a slice subscript:
+        // the read position is an accumulated float, and clamp first so no bounds trap is possible.
+        let remainingStart = max(0, min(Int(inputPosition), input.count))
+        for index in remainingStart ..< input.count {
+            output.append(input[index])
         }
 
         return output
