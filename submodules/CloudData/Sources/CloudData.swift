@@ -1,6 +1,5 @@
 import Foundation
 import CloudKit
-import Security
 import MtProtoKit
 import SwiftSignalKit
 import EncryptionProvider
@@ -10,14 +9,27 @@ private enum FetchError {
     case networkUnavailable
 }
 
+// `SecTaskCreateFromSelf`/`SecTaskCopyValueForEntitlement` are exported by
+// Security.framework but not visible through the iOS SDK's Swift `Security`
+// module, so resolve them by symbol name.
 private func cloudKitContainerEntitlementAvailable() -> Bool {
-    guard let task = SecTaskCreateFromSelf(kCFAllocatorDefault) else {
+    typealias SecTaskCreateFn = @convention(c) (CFAllocator?) -> OpaquePointer?
+    typealias SecTaskCopyValueFn = @convention(c) (OpaquePointer?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<AnyObject>?
+    guard let handle = dlopen(nil, RTLD_LAZY) else {
         return false
     }
-    var error: Unmanaged<CFError>?
-    guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-identifiers" as CFString, &error) else {
+    guard let createSymbol = dlsym(handle, "SecTaskCreateFromSelf"), let copySymbol = dlsym(handle, "SecTaskCopyValueForEntitlement") else {
         return false
     }
+    let createTask = unsafeBitCast(createSymbol, to: SecTaskCreateFn.self)
+    let copyValue = unsafeBitCast(copySymbol, to: SecTaskCopyValueFn.self)
+    guard let task = createTask(kCFAllocatorDefault) else {
+        return false
+    }
+    guard let unmanagedValue = copyValue(task, "com.apple.developer.icloud-container-identifiers" as CFString, nil) else {
+        return false
+    }
+    let value = unmanagedValue.takeUnretainedValue()
     guard let identifiers = value as? [String] else {
         return false
     }
