@@ -687,7 +687,16 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             networkEngineFactory: RustNetworkEngineFactory()
         )
         
-        guard let appGroupUrl = maybeAppGroupUrl else {
+        let appGroupUrl: URL
+        if let maybeAppGroupUrl {
+            appGroupUrl = maybeAppGroupUrl
+        } else if let fallbackUrl = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            // Hosts such as LiveContainer run the app as a guest without its app-group
+            // entitlement, so no group container exists. Fall back to the app's own
+            // Documents container: the main app can still launch and store its data
+            // there (extensions sharing the group container do not run in such hosts).
+            appGroupUrl = fallbackUrl
+        } else {
             self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
             return true
         }
