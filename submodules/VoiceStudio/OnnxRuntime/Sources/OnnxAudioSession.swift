@@ -35,7 +35,9 @@ public struct OnnxRunOutput {
 /// this type is shared between recordings: there is no cache, no resident model, and creating
 /// two of these at once is the caller's bug to avoid (the processing pipeline is serial).
 public final class OnnxAudioSession: @unchecked Sendable {
-    private var session: UnsafeMutablePointer<VSOnnxSession>?
+    // The C session is an incomplete struct type Swift cannot name; OpaquePointer is its
+    // imported form for every function signature in the wrapper header.
+    private var session: OpaquePointer?
 
     /// Graph input names, captured at load so callers can decide what else to feed (f0).
     public let inputNames: [String]
