@@ -31,14 +31,16 @@ private struct VoiceStudioSettingsState: Equatable {
     var profiles: [VoiceProfile]
     var modelCount: Int
     var totalModelBytes: Int64
-    var currentMode: ProcessingMode
+    var processingSource: VoiceStudioProcessingSource
+    var selectedCharacterModelName: String?
 
     init(studio: VoiceStudio) {
         self.enabled = studio.isEnabled
         self.profiles = studio.profilesList()
         self.modelCount = studio.usableModels().count
         self.totalModelBytes = studio.totalModelBytes()
-        self.currentMode = .studio
+        self.processingSource = studio.processingSource
+        self.selectedCharacterModelName = studio.selectedCharacterModelIdentifier.flatMap { studio.models.model(identifier: $0)?.displayName }
     }
 
     /// The profile processing would use for an unbound chat, if any — the checkmark the preset
@@ -63,7 +65,7 @@ private struct VoiceStudioSettingsState: Equatable {
 private enum VoiceStudioEntry: ItemListNodeEntry {
     case generalHeader
     case enabled
-    case mode
+    case source(VoiceStudioProcessingSource)
     case profilesHeader
     case preset(VoiceEffectPreset)
     case noEffect
@@ -79,7 +81,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
 
     var section: ItemListSectionId {
         switch self {
-        case .generalHeader, .enabled, .mode:
+        case .generalHeader, .enabled, .source:
             return VoiceStudioSection.general.rawValue
         case .profilesHeader, .preset, .noEffect, .createCustomVoice, .customProfile:
             return VoiceStudioSection.voiceProfiles.rawValue
@@ -94,7 +96,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
         switch self {
         case .generalHeader: return 0
         case .enabled: return 1
-        case .mode: return 2
+        case .source(let source): return 2 + Int64(VoiceStudioProcessingSource.allCases.firstIndex(of: source) ?? 0)
         case .profilesHeader: return 10
         case .preset(let preset): return 100 + Int64(VoiceEffectPreset.allCases.firstIndex(of: preset) ?? 0)
         case .noEffect: return 110
@@ -137,16 +139,28 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
                 }
             )
 
-        case .mode:
-            return ItemListDisclosureItem(
+        case .source(let source):
+            let subtitle: String?
+            switch source {
+            case .effect:
+                subtitle = "Pitch, formant and volume"
+            case .character:
+                subtitle = arguments.state.selectedCharacterModelName ?? "No model selected — import one below"
+            case .original:
+                subtitle = nil
+            }
+            return ItemListCheckboxItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
-                title: "Mode",
-                label: "Studio",
+                title: source.displayName,
+                subtitle: subtitle,
+                style: .right,
+                checked: arguments.state.processingSource == source,
+                zeroSeparatorInsets: false,
                 sectionId: self.section,
-                style: .blocks,
-                disclosureStyle: .none,
-                action: nil
+                action: { [weak arguments] in
+                    arguments?.selectSource(source)
+                }
             )
 
         case .preset(let preset):
@@ -272,6 +286,11 @@ private final class VoiceStudioSettingsArguments {
         self.updateState()
     }
 
+    func selectSource(_ source: VoiceStudioProcessingSource) {
+        VoiceStudio.shared.processingSource = source
+        self.updateState()
+    }
+
     /// Set by the factory: push the voice editor. A nil profile creates a new voice.
     var presentEditor: ((VoiceProfile?) -> Void)?
     /// Set by the factory: push the AI models screen (import, delete).
@@ -356,7 +375,9 @@ extension VoiceStudio {
         var entries: [VoiceStudioEntry] = []
         entries.append(.generalHeader)
         entries.append(.enabled)
-        entries.append(.mode)
+        for source in VoiceStudioProcessingSource.allCases {
+            entries.append(.source(source))
+        }
 
         entries.append(.profilesHeader)
         for preset in VoiceEffectPreset.allCases {

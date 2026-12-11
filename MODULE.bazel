@@ -11,6 +11,26 @@ filegroup(
 )
 """
 
+# ONNX Runtime for iOS, as the static xcframework Microsoft publishes for CocoaPods
+# (the `onnxruntime-c` pod). No sha256 is pinned because the pod archive is a rolling
+# re-packaging of the same release; the zip layout is a single `onnxruntime.xcframework`
+# at its root. Consumed only by //submodules/VoiceStudio/OnnxRuntime.
+_ONNXRUNTIME_POD_BUILD = """
+load("@build_bazel_rules_apple//apple:apple.bzl", "apple_static_xcframework_import")
+
+apple_static_xcframework_import(
+    name = "onnxruntime",
+    xcframework_imports = glob(["onnxruntime.xcframework/**"]),
+    visibility = ["//visibility:public"],
+)
+"""
+
+http_archive(
+    name = "onnxruntime_pod",
+    urls = ["https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.21.0.zip"],
+    build_file_content = _ONNXRUNTIME_POD_BUILD,
+)
+
 http_archive(
     name = "wasi_sdk_macos",
     urls = ["https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-arm64-macos.tar.gz"],

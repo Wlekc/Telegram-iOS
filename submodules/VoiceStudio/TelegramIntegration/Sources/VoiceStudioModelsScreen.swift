@@ -200,13 +200,14 @@ private enum VoiceStudioModelsEntry: ItemListNodeEntry {
             let pairing = descriptor.format == .onnx
                 ? (descriptor.indexFileName != nil ? "index attached" : "no index")
                 : "retrieval index"
+            let isSelected = descriptor.format == .onnx && VoiceStudio.shared.selectedCharacterModelIdentifier == descriptor.identifier
             return ItemListCheckboxItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
                 title: descriptor.displayName,
-                subtitle: "\(descriptor.format.rawValue) • \(VoiceStudioModelImport.sizeText(for: descriptor.byteSize)) • \(pairing)",
+                subtitle: "\(descriptor.format.rawValue) • \(VoiceStudioModelImport.sizeText(for: descriptor.byteSize)) • \(pairing)\(isSelected ? " • selected" : "")",
                 style: .left,
-                checked: descriptor.format == .onnx && descriptor.indexFileName != nil,
+                checked: isSelected,
                 zeroSeparatorInsets: false,
                 sectionId: self.section,
                 action: { [weak arguments] in
@@ -256,11 +257,14 @@ private final class VoiceStudioModelsArguments {
 
     func tapModel(_ descriptor: ModelDescriptor) {
         if descriptor.format == .onnx {
-            self.state.statusText = "\(descriptor.displayName) is stored and ready to select as a character voice."
+            // Tapping a model makes it the character voice. Processing stays off until the
+            // user also picks Character Voice as the source in the main settings screen.
+            VoiceStudio.shared.selectedCharacterModelIdentifier = descriptor.identifier
+            self.reload(statusText: "\(descriptor.displayName) selected as the character voice. Pick Character Voice as the source above to use it.")
         } else {
             self.state.statusText = "\(descriptor.displayName) is an unpaired retrieval index. Import it together with its .onnx model, or swipe to delete it."
+            self.publish()
         }
-        self.publish()
     }
 
     func deleteModel(_ descriptor: ModelDescriptor) {
@@ -275,6 +279,9 @@ private final class VoiceStudioModelsArguments {
                 _ = try? VoiceStudio.shared.profiles.save(updated)
             }
             _ = VoiceStudio.shared.models.deleteModel(identifier: identifier).start()
+            if VoiceStudio.shared.selectedCharacterModelIdentifier == identifier {
+                VoiceStudio.shared.selectedCharacterModelIdentifier = nil
+            }
             DispatchQueue.main.async {
                 self?.reload(statusText: "Deleted \(name).")
             }

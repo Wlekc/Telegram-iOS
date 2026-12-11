@@ -6,6 +6,23 @@ import VoiceStudioModelManager
 import VoiceStudioVoiceProfiles
 import VoiceStudioProcessing
 
+/// What a recording goes through before it is sent. `.effect` (the default) applies the resolved
+/// profile's pitch/formant/volume; `.character` runs the selected ONNX voice model; `.original`
+/// sends the recording untouched even while Voice Studio is enabled.
+public enum VoiceStudioProcessingSource: String, CaseIterable {
+    case effect
+    case character
+    case original
+
+    public var displayName: String {
+        switch self {
+        case .effect: return "Effect"
+        case .character: return "Character Voice"
+        case .original: return "Original"
+        }
+    }
+}
+
 /// The single object the rest of Telegram talks to.
 ///
 /// It owns the stores (profiles, models) and exposes them through one interface, so the settings
@@ -28,6 +45,8 @@ public final class VoiceStudio: @unchecked Sendable {
     /// sideloaded install has no app group, and this flag only ever needs to be read by the app
     /// itself.
     private static let enabledKey = "voiceStudio.isEnabled"
+    private static let sourceKey = "voiceStudio.processingSource"
+    private static let characterModelKey = "voiceStudio.characterModelIdentifier"
 
     public init(
         profiles: VoiceProfileStore = VoiceProfileStore(),
@@ -57,6 +76,35 @@ public final class VoiceStudio: @unchecked Sendable {
         set { self.queue.sync { self.lowPower = newValue } }
     }
 
+    /// What recordings go through. Persisted like the master switch, and `.effect` by default:
+    /// the character-voice path is opt-in only, because it loads a model the user imported.
+    public var processingSource: VoiceStudioProcessingSource {
+        get {
+            self.queue.sync {
+                let raw = UserDefaults.standard.string(forKey: VoiceStudio.sourceKey)
+                return raw.flatMap { VoiceStudioProcessingSource(rawValue: $0) } ?? .effect
+            }
+        }
+        set {
+            self.queue.sync { UserDefaults.standard.set(newValue.rawValue, forKey: VoiceStudio.sourceKey) }
+        }
+    }
+
+    /// The imported `.onnx` model used by the `.character` source, if one was ever selected.
+    /// Stored by identifier; a deleted import simply resolves to nil at processing time.
+    public var selectedCharacterModelIdentifier: String? {
+        get { self.queue.sync { UserDefaults.standard.string(forKey: VoiceStudio.characterModelKey) } }
+        set {
+            self.queue.sync {
+                if let newValue = newValue {
+                    UserDefaults.standard.set(newValue, forKey: VoiceStudio.characterModelKey)
+                } else {
+                    UserDefaults.standard.removeObject(forKey: VoiceStudio.characterModelKey)
+                }
+            }
+        }
+    }
+
     // MARK: - The recording hook
 
     /// The one method the voice-recording pipeline calls.
@@ -70,26 +118,68 @@ public final class VoiceStudio: @unchecked Sendable {
             return VoiceMessageProcessor.Result(data: original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
         }
 
-        guard let profile = self.profiles.resolve(forChat: peerId) else {
-            return VoiceMessageProcessor.Result(data: original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
+        func originalResult(_ reason: VoiceMessageProcessor.ProcessingFailure?, _ statusText: String?) -> VoiceMessageProcessor.Result {
+            return VoiceMessageProcessor.Result(data: original, isOriginal: true, reason: reason, statusText: statusText, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
         }
 
-        let input = VoiceMessageProcessor.Input(
-            original: original,
-            profile: profile,
-            mode: mode,
-            lowPower: self.isLowPower
-        )
+        switch self.processingSource {
+        case .original:
+            return originalResult(nil, nil)
 
-        return self.processor.process(input)
+        case .character:
+            // No model selected (or it was deleted): say so and send the original. Falling back
+            // to the effect silently would hide a configuration mistake the user can fix.
+            guard let identifier = self.selectedCharacterModelIdentifier,
+                  let modelURL = self.models.storedURL(for: identifier) else {
+                return originalResult(.processingFailed, "No character voice model is selected. Import one in Voice Studio settings; the original will be sent.")
+            }
+            let profile = self.profiles.resolve(forChat: peerId)
+            let request = CharacterModelRequest(
+                modelURL: modelURL,
+                indexURL: self.models.indexStoredURL(for: identifier),
+                pitchSemitones: profile?.effect.pitchSemitones ?? 0
+            )
+            let input = VoiceMessageProcessor.Input(
+                original: original,
+                profile: profile,
+                characterModel: request,
+                mode: mode,
+                lowPower: self.isLowPower
+            )
+            return self.processor.process(input)
+
+        case .effect:
+            guard let profile = self.profiles.resolve(forChat: peerId) else {
+                return originalResult(nil, nil)
+            }
+            let input = VoiceMessageProcessor.Input(
+                original: original,
+                profile: profile,
+                mode: mode,
+                lowPower: self.isLowPower
+            )
+            return self.processor.process(input)
+        }
     }
 
     /// Whether the hook would do anything for the given chat, without running it.
     public func canProcess(forChat peerId: String?) -> Bool {
         guard self.isEnabled else { return false }
-        guard let profile = self.profiles.resolve(forChat: peerId) else { return false }
-        let input = VoiceMessageProcessor.Input(original: Data(), profile: profile, mode: .studio, lowPower: self.isLowPower)
-        return self.processor.canProcess(input)
+        switch self.processingSource {
+        case .original:
+            return false
+        case .character:
+            guard let identifier = self.selectedCharacterModelIdentifier,
+                  self.models.model(identifier: identifier) != nil else {
+                return false
+            }
+            let input = VoiceMessageProcessor.Input(original: Data(), profile: self.profiles.resolve(forChat: peerId), characterModel: CharacterModelRequest(modelURL: URL(fileURLWithPath: "/dev/null"), indexURL: nil, pitchSemitones: 0), mode: .studio, lowPower: self.isLowPower)
+            return self.processor.canProcess(input)
+        case .effect:
+            guard let profile = self.profiles.resolve(forChat: peerId) else { return false }
+            let input = VoiceMessageProcessor.Input(original: Data(), profile: profile, mode: .studio, lowPower: self.isLowPower)
+            return self.processor.canProcess(input)
+        }
     }
 
     // MARK: - Convenience for the UI

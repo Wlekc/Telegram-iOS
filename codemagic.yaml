@@ -51,7 +51,7 @@ workflows:
         script: |
           set -euo pipefail
           cd "$SOURCE_DIR"
-          for module in AudioEngine AudioIO ModelManager VoiceProfiles Processing; do
+          for module in AudioEngine AudioIO ModelManager VoiceProfiles Processing OnnxRuntime; do
             python3 -u build-system/Make/Make.py --bazelUserRoot="$BAZEL_USER_ROOT" build \
               --configurationPath=build-system/appstore-configuration.json \
               --codesigningInformationPath=build-system/fake-codesigning \

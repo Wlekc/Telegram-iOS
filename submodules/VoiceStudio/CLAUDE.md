@@ -26,6 +26,7 @@ submodules/VoiceStudio/AudioEngine          pure DSP, no Telegram deps
 submodules/VoiceStudio/AudioIO              Opus/Ogg in and out (uses the recorder's own OpusBinding)
 submodules/VoiceStudio/ModelManager         import / delete for .onnx + .index in Application Support
 submodules/VoiceStudio/VoiceProfiles        profiles (pitch/formant/volume), per-chat binding, resolution
+submodules/VoiceStudio/OnnxRuntime          ONNX session wrapper over the vendored xcframework (load per use, unload after)
 submodules/VoiceStudio/Processing           the pipeline: decode → effect/model → encode (never fails)
 submodules/VoiceStudio/TelegramIntegration  the coordinator + the settings screen
 ```

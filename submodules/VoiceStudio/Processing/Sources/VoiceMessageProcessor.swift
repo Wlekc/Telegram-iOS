@@ -52,8 +52,12 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
     public struct Input {
         /// The original voice message, Opus/Ogg bytes.
         public let original: Data
-        /// The profile that applies, or nil for "do not process, send the original".
+        /// The profile that applies, or nil for "do not process, send the original" unless a
+        /// character model is requested, in which case the profile only supplies pitch/volume.
         public let profile: VoiceProfile?
+        /// A character-voice (ONNX) conversion request. When present it takes the conversion
+        /// path instead of the effect path; the session lives only for this one call.
+        public let characterModel: CharacterModelRequest?
         /// The processing mode. Retained for profile persistence; the simple engine runs the
         /// same offline path for every mode.
         public var mode: ProcessingMode
@@ -61,9 +65,10 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
         /// that this no longer changes the path; it is kept so callers do not sprout variants.
         public var lowPower: Bool
 
-        public init(original: Data, profile: VoiceProfile?, mode: ProcessingMode = .studio, lowPower: Bool = false) {
+        public init(original: Data, profile: VoiceProfile?, characterModel: CharacterModelRequest? = nil, mode: ProcessingMode = .studio, lowPower: Bool = false) {
             self.original = original
             self.profile = profile
+            self.characterModel = characterModel
             self.mode = mode
             self.lowPower = lowPower
         }
@@ -97,15 +102,21 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
             )
         }
 
-        // No profile, or an identity effect: there is nothing to do, so the original is the
-        // processed version by definition. Skipping the decode entirely is also the cheapest
-        // possible "Original" mode.
-        guard let profile = input.profile else {
-            return Result(data: input.original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
-        }
-        let effect = VoiceEffectSettings(pitchSemitones: profile.effect.pitchSemitones, formantRatio: profile.effect.formantRatio, volumeDb: profile.effect.volumeDb)
-        guard !effect.isIdentity else {
-            return Result(data: input.original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
+        // The effect path needs a profile; the character path does not (the profile, when one
+        // resolves, only contributes pitch transpose and volume). With neither, or with an
+        // identity effect and no model, the original is the processed version by definition —
+        // and skipping the decode entirely is the cheapest possible "Original" mode.
+        let effect: VoiceEffectSettings
+        if input.characterModel == nil {
+            guard let profile = input.profile else {
+                return Result(data: input.original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
+            }
+            effect = VoiceEffectSettings(pitchSemitones: profile.effect.pitchSemitones, formantRatio: profile.effect.formantRatio, volumeDb: profile.effect.volumeDb)
+            guard !effect.isIdentity else {
+                return Result(data: input.original, isOriginal: true, reason: nil, durationMilliseconds: 0, peakMemoryBytes: 0, usedModel: false)
+            }
+        } else {
+            effect = .identity
         }
 
         let decoded: DecodedAudio
@@ -116,6 +127,37 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
         }
 
         let engine = AudioEngine(configuration: self.configuration)
+
+        // Character path: ONNX conversion in <=30 s segments, session created and destroyed
+        // inside the converter. Any failure is the original bytes plus a message, never a
+        // partial conversion. The profile's volume (only) still applies afterwards.
+        if let characterModel = input.characterModel {
+            guard let converted = RVCConverter.convert(samples: decoded.samples, sampleRate: decoded.sampleRate, request: characterModel) else {
+                return failure(.processingFailed, "The character voice model could not process this recording; the original will be sent.")
+            }
+            var samples = converted
+            if let profile = input.profile, abs(profile.effect.volumeDb) >= 0.01 {
+                let volumeOnly = VoiceEffectSettings(volumeDb: profile.effect.volumeDb)
+                if let adjusted = engine.process(samples: samples, sampleRate: decoded.sampleRate, effect: volumeOnly).samples {
+                    samples = adjusted
+                }
+            }
+            let encoded: Data
+            do {
+                encoded = try OggOpusCodec.encode(samples: samples, sampleRate: decoded.sampleRate)
+            } catch {
+                return failure(.encodeFailed, "Voice Studio could not encode the result; the original will be sent.")
+            }
+            progress?(1.0)
+            return Result(
+                data: encoded,
+                isOriginal: false,
+                reason: nil,
+                durationMilliseconds: Date().timeIntervalSince(startedAt) * 1000,
+                peakMemoryBytes: max(0, AudioEngine.currentMemoryUsage() - memoryBefore),
+                usedModel: true
+            )
+        }
         let engineResult = engine.process(samples: decoded.samples, sampleRate: decoded.sampleRate, effect: effect)
 
         if let engineError = engineResult.error {
@@ -152,6 +194,9 @@ public final class VoiceMessageProcessor: @unchecked Sendable {
 
     /// Whether the pipeline would do anything for the given input, without running it.
     public func canProcess(_ input: Input) -> Bool {
+        if input.characterModel != nil {
+            return true
+        }
         guard let profile = input.profile else { return false }
         return !profile.effect.isIdentity
     }

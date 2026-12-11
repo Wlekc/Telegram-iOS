@@ -1,0 +1,206 @@
+import Foundation
+import Accelerate
+import VoiceStudioAudioEngine
+import VoiceStudioOnnxRuntime
+
+/// Everything one character-voice conversion needs, assembled by the coordinator at processing
+/// time and thrown away right after: where the model lives, its optional retrieval index, and
+/// the pitch transpose in semitones (the resolved profile's pitch setting).
+public struct CharacterModelRequest {
+    public let modelURL: URL
+    public let indexURL: URL?
+    public let pitchSemitones: Float
+
+    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float) {
+        self.modelURL = modelURL
+        self.indexURL = indexURL
+        self.pitchSemitones = pitchSemitones
+    }
+}
+
+/// Runs a recording through an ONNX character-voice graph.
+///
+/// The safety shape matters more than the inference shape:
+///
+/// * the session is created inside `convert` and destroyed before it returns — no model is
+///   resident between recordings, and two conversations can never share one;
+/// * the recording is cut into segments of at most 30 seconds with a 1-second crossfade, so
+///   joins do not click and one inference never sees a whole long recording;
+/// * a rough memory estimate (samples + model weights) refuses the conversion up front
+///   instead of jetsamming mid-flight;
+/// * every failure returns nil, and the processor then sends the original bytes. A model that
+///   does not fit this runner (extra required inputs, non-float output, ...) is a nil here,
+///   never a crash and never mangled audio.
+public enum RVCConverter {
+    /// Longest stretch handed to the graph in one inference, in seconds.
+    public static let segmentSeconds: Double = 30
+    /// Crossfade length at segment joins, in seconds.
+    public static let overlapSeconds: Double = 1
+    /// Refuse when samples + weights estimate past this. iPhone 15 Pro Max has 8 GB; the
+    /// budget is sized so the app, the decoded buffers and the graph fit comfortably inside it.
+    public static let memoryBudgetBytes: Int64 = 1_200_000_000
+
+    public static func convert(samples input: [Float], sampleRate: Double, request: CharacterModelRequest) -> [Float]? {
+        guard !input.isEmpty else { return nil }
+        guard FileManager.default.fileExists(atPath: request.modelURL.path) else { return nil }
+
+        let modelBytes: Int64 = (try? FileManager.default.attributesOfItem(atPath: request.modelURL.path)[.size] as? Int64) ?? 0
+        let estimatedBytes = Int64(input.count) * 4 + modelBytes * 3
+        guard estimatedBytes < self.memoryBudgetBytes else { return nil }
+
+        var session: OnnxAudioSession?
+        do {
+            session = try OnnxAudioSession(modelURL: request.modelURL)
+        } catch {
+            return nil
+        }
+        defer { session = nil }
+        guard let session = session else { return nil }
+
+        let needsF0 = session.inputNames.contains(where: { ["f0", "pitchf", "pitch", "f0_fine"].contains($0) })
+        let f0Track: [Float]? = needsF0 ? PitchTracker.track(samples: input, sampleRate: sampleRate) : nil
+
+        let segment = max(1, Int(sampleRate * self.segmentSeconds))
+        let overlap = min(segment / 2, max(1, Int(sampleRate * self.overlapSeconds)))
+
+        func convertChunk(_ chunk: [Float], chunkStart: Int) -> [Float]? {
+            var f0Slice: [Float]?
+            if let f0Track = f0Track {
+                // 10 ms frames: map the chunk's time span onto the matching f0 range.
+                let framesPerSecond = 100.0
+                let startFrame = Int(Double(chunkStart) / sampleRate * framesPerSecond)
+                let frameCount = Int(Double(chunk.count) / sampleRate * framesPerSecond) + 1
+                let from = min(max(startFrame, 0), f0Track.count)
+                let to = min(from + frameCount, f0Track.count)
+                f0Slice = from < to ? Array(f0Track[from ..< to]) : []
+                if let slice = f0Slice, !slice.isEmpty {
+                    let transpose = powf(2.0, request.pitchSemitones / 12.0)
+                    f0Slice = slice.map { $0 > 0 ? $0 * transpose : $0 }
+                }
+            }
+            guard let produced = try? session.run(samples: chunk, f0: f0Slice) else { return nil }
+            if produced.count == chunk.count {
+                return produced
+            } else if produced.count > chunk.count {
+                return Array(produced.prefix(chunk.count))
+            } else {
+                return produced + [Float](repeating: 0, count: chunk.count - produced.count)
+            }
+        }
+
+        if input.count <= segment {
+            guard let converted = convertChunk(input, chunkStart: 0) else { return nil }
+            return self.sanitize(converted)
+        }
+
+        var output = [Float](repeating: 0, count: input.count)
+        var weights = [Float](repeating: 0, count: input.count)
+        var start = 0
+        while start < input.count {
+            let end = min(start + segment, input.count)
+            let chunk = Array(input[start ..< end])
+            guard let converted = convertChunk(chunk, chunkStart: start) else { return nil }
+            let isFirst = start == 0
+            let isLast = end == input.count
+            for i in 0 ..< chunk.count {
+                var weight = 1.0
+                if !isFirst {
+                    weight = min(weight, Double(i) / Double(overlap))
+                }
+                if !isLast {
+                    weight = min(weight, Double(chunk.count - 1 - i) / Double(overlap))
+                }
+                output[start + i] += converted[i] * Float(weight)
+                weights[start + i] += Float(weight)
+            }
+            if isLast { break }
+            start += segment - overlap
+        }
+
+        for i in 0 ..< output.count {
+            if weights[i] > 0.0001 {
+                output[i] /= weights[i]
+            } else {
+                output[i] = input[i]
+            }
+        }
+        return self.sanitize(output)
+    }
+
+    private static func sanitize(_ samples: [Float]) -> [Float] {
+        return samples.map { sample in
+            guard sample.isFinite else { return 0 }
+            return min(max(sample, -0.999), 0.999)
+        }
+    }
+}
+
+/// A small autocorrelation pitch tracker used only when a graph declares an f0 input. It is
+/// deliberately not RMVPE — that model is part of the exported graph in the intended pipeline —
+/// but a graph that asks for f0 from outside needs *some* honest estimate, and silence must be
+/// reported as 0 Hz rather than a guessed tone. Runs at 16 kHz with 10 ms frames.
+private enum PitchTracker {
+    static func track(samples: [Float], sampleRate: Double) -> [Float] {
+        let decimation = max(1, Int((sampleRate / 16000.0).rounded()))
+        let effectiveRate = sampleRate / Double(decimation)
+
+        var downsampled: [Float] = []
+        downsampled.reserveCapacity(samples.count / decimation)
+        if decimation == 1 {
+            downsampled = samples
+        } else {
+            var index = 0
+            while index + decimation <= samples.count {
+                var sum: Float = 0
+                for offset in 0 ..< decimation {
+                    sum += samples[index + offset]
+                }
+                downsampled.append(sum / Float(decimation))
+                index += decimation
+            }
+        }
+
+        let frameLength = 1024
+        let hop = 160
+        let minLag = max(2, Int(effectiveRate / 800.0))
+        let maxLag = min(frameLength / 2, Int(effectiveRate / 50.0))
+        guard downsampled.count >= frameLength, maxLag > minLag else {
+            return []
+        }
+
+        var f0: [Float] = []
+        var start = 0
+        while start + frameLength <= downsampled.count {
+            let frame = Array(downsampled[start ..< (start + frameLength)])
+            var rms: Float = 0
+            vDSP_rmsqv(frame, 1, &rms, vDSP_Length(frameLength))
+
+            var estimate: Float = 0
+            if rms > 0.01 {
+                var energy: Float = 0
+                vDSP_dotpr(frame, 1, frame, 1, &energy, vDSP_Length(frameLength))
+                var bestScore: Float = -1
+                var bestLag = 0
+                for lag in minLag ... maxLag {
+                    var score: Float = 0
+                    let count = frameLength - lag
+                    frame.withUnsafeBufferPointer { buffer in
+                        guard let base = buffer.baseAddress else { return }
+                        vDSP_dotpr(base, 1, base + lag, 1, &score, vDSP_Length(count))
+                    }
+                    let normalized = score / Float(count)
+                    if normalized > bestScore {
+                        bestScore = normalized
+                        bestLag = lag
+                    }
+                }
+                if bestLag > 0, energy > 0, bestScore > 0.25 * (energy / Float(frameLength)) {
+                    estimate = Float(effectiveRate) / Float(bestLag)
+                }
+            }
+            f0.append(estimate)
+            start += hop
+        }
+        return f0
+    }
+}

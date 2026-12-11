@@ -264,6 +264,12 @@ extension ChatControllerImpl {
         let result = VoiceStudio.shared.processRecording(original: original, forChat: peerIdValue)
 
         guard !result.isOriginal else {
+            // Processing fell back to the original bytes: surface why instead of failing
+            // silently, so a broken model selection or an over-long recording is diagnosable
+            // from the device. The recording itself is unaffected.
+            if let statusText = result.statusText {
+                self.present(UndoOverlayController(presentationData: self.presentationData, content: .info(title: nil, text: statusText, timeout: nil, customUndoText: nil), elevatedLayout: false, action: { _ in return false }), in: .current)
+            }
             return (result.data, originalDuration, originalWaveform)
         }
 
