@@ -28,7 +28,7 @@ bool IsF0InputName(const std::string &name) {
 /// Element count of a fixed-shape tensor input, or -1 when any dimension is dynamic.
 int64_t FixedElementCount(Ort::Session &session, const std::string &name) {
   Ort::TypeInfo typeInfo = session.GetInputTypeInfo(name.c_str());
-  Ort::TensorTypeAndShapeInfo shapeInfo = typeInfo.GetTensorTypeAndShapeInfo();
+  auto shapeInfo = typeInfo.GetTensorTypeAndShapeInfo();
   int64_t count = 1;
   for (int64_t dim : shapeInfo.GetShape()) {
     if (dim <= 0) {
@@ -46,7 +46,7 @@ Ort::SessionOptions MakeSessionOptions() {
   // A handful of intra-op threads is the sweet spot on phone silicon: enough to feed the
   // units without turning the whole recording into a thermal event.
   options.SetIntraOpNumThreads(4);
-  options.GraphOptimizationLevel = GraphOptimizationLevel::ORT_ENABLE_ALL;
+  options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
   return options;
 }
 
@@ -63,8 +63,7 @@ struct VSOnnxSession {
     const size_t count = session.GetInputCount();
     inputNames.reserve(count);
     for (size_t i = 0; i < count; i++) {
-      Ort::AllocatedStringPtr name = session.GetInputNameAllocated(i, Ort::AllocatorWithDefaultOptions());
-      inputNames.emplace_back(name.get());
+      inputNames.push_back(session.GetInputName(i));
     }
   }
 };
@@ -120,7 +119,7 @@ extern "C" int32_t vs_onnx_session_input_shape(VSOnnxSession *session, int32_t i
   }
   try {
     Ort::TypeInfo typeInfo = session->session.GetInputTypeInfo(static_cast<size_t>(index));
-    Ort::TensorTypeAndShapeInfo shapeInfo = typeInfo.GetTensorTypeAndShapeInfo();
+    auto shapeInfo = typeInfo.GetTensorTypeAndShapeInfo();
     const std::vector<int64_t> dims = shapeInfo.GetShape();
     const size_t stored = std::min<size_t>(dims.size(), 4);
     for (size_t i = 0; i < stored; i++) {
@@ -243,7 +242,7 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
       return 3;
     }
 
-    Ort::TensorTypeAndShapeInfo outputInfo = outputs[0].GetTensorTypeAndShapeInfo();
+    auto outputInfo = outputs[0].GetTensorTypeAndShapeInfo();
     if (outputInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
       if (error_out != nullptr) {
         *error_out = DuplicateString("graph output is not float32 audio");
@@ -358,7 +357,7 @@ extern "C" int32_t vs_onnx_run_execute(VSOnnxRun *run,
       }
       return 3;
     }
-    Ort::TensorTypeAndShapeInfo info = outputs[0].GetTensorTypeAndShapeInfo();
+    auto info = outputs[0].GetTensorTypeAndShapeInfo();
     if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
       if (error_out != nullptr) {
         *error_out = DuplicateString("graph output is not float32");
