@@ -7,168 +7,121 @@ import ItemListUI
 import AccountContext
 import UniformTypeIdentifiers
 import VoiceStudioModelManager
-import ZipArchive
 
 // MARK: - State
 
-/// What the models screen shows: every imported model (accepted or not), whether an import is
-/// running, and the last outcome worth reading — an import result, a licence text, an error.
+/// What the models screen shows: every imported file, whether an import is running, and the last
+/// outcome worth reading.
 private struct VoiceStudioModelsState: Equatable {
     var models: [ModelDescriptor]
     var isImporting: Bool
     var statusText: String?
-    /// The model whose licence text is currently shown; tapping it again accepts. Two taps on
-    /// purpose: the first shows what would be accepted, so nobody enables a model blind.
-    var pendingLicenseIdentifier: String?
 
     init(models: [ModelDescriptor]) {
         self.models = models
         self.isImporting = false
         self.statusText = nil
-        self.pendingLicenseIdentifier = nil
     }
 }
 
 // MARK: - Import helpers
 
 private enum VoiceStudioModelImport {
-    /// The containers `ModelManager` accepts. The Core ML types are the ones declared in the
-    /// app's Info.plist (`UTImportedTypeDeclarations`), which is what lets the Files picker
-    /// offer `.mlmodel`/`.mlpackage`/`.mlmodelc` files at all; `.zip` is a system type.
+    /// The containers the manager accepts. The ONNX types are declared in the app's Info.plist
+    /// (`UTImportedTypeDeclarations`), which is what lets the Files picker offer `.onnx` and
+    /// `.index` files at all.
     static let supportedContentTypes: [UTType] = [
-        UTType(importedAs: "org.telegram.Telegram-iOS.mlmodelc"),
-        UTType(importedAs: "org.telegram.Telegram-iOS.mlmodel"),
-        UTType(importedAs: "org.telegram.Telegram-iOS.mlpackage"),
-        .zip,
+        UTType(importedAs: "org.telegram.Telegram-iOS.onnx"),
+        UTType(importedAs: "org.telegram.Telegram-iOS.index"),
     ]
-
-    static let supportedExtensions: Set<String> = ["mlmodelc", "mlmodel", "mlpackage"]
-
-    /// Import one picked file. Runs off the main thread: hashing and copying a model that may
-    /// be hundreds of megabytes must not freeze the list.
-    ///
-    /// A `.zip` is unpacked first and the model inside it is imported, because the manager
-    /// stores a model as a file it can compile/load — handing it the archive itself would
-    /// import fine and then fail at load time, which is the worst place to discover it.
-    /// Returns the imported descriptor, or a user-readable error.
-    static func importPickedFile(at url: URL) -> (descriptor: ModelDescriptor?, errorText: String?) {
-        var sourceURL = url
-        var licenseText: String?
-        var unpackDirectory: URL?
-
-        if url.pathExtension.lowercased() == "zip" {
-            let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-                .appendingPathComponent("voice-studio-import-\(UUID().uuidString.lowercased())", isDirectory: true)
-            unpackDirectory = directory
-            guard SSZipArchive.unzipFile(atPath: url.path, toDestination: directory.path) else {
-                return (nil, "Could not unpack the archive. It may be corrupted or not a real zip file.")
-            }
-            guard let candidate = self.modelCandidate(in: directory) else {
-                return (nil, "The archive does not contain a .mlmodel, .mlpackage or .mlmodelc model.")
-            }
-            sourceURL = candidate
-            licenseText = self.licenseText(in: directory)
-        }
-
-        var descriptor: ModelDescriptor?
-        var failure: ModelManagerError?
-        _ = VoiceStudio.shared.models.importModel(
-            from: sourceURL,
-            displayName: url.deletingPathExtension().lastPathComponent,
-            licenseText: licenseText,
-            source: "Files"
-        ).start(next: { imported in
-            descriptor = imported
-        }, error: { error in
-            failure = error
-        }, completed: {
-        })
-
-        if let unpackDirectory = unpackDirectory {
-            try? FileManager.default.removeItem(at: unpackDirectory)
-        }
-
-        if let descriptor = descriptor {
-            return (descriptor, nil)
-        }
-        return (nil, failure.map { self.errorText(for: $0) } ?? "The model could not be imported.")
-    }
-
-    /// The shallowest model inside an unpacked archive: a `.mlpackage`/`.mlmodelc` is a
-    /// directory, so its members show up in the same walk — depth is what keeps the package
-    /// itself winning over anything inside it. `__MACOSX` resource forks are skipped.
-    private static func modelCandidate(in directory: URL) -> URL? {
-        var candidates: [URL] = []
-        if let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil, options: [], errorHandler: nil) {
-            for case let url as URL in enumerator {
-                if url.pathComponents.contains("__MACOSX") {
-                    continue
-                }
-                if self.supportedExtensions.contains(url.pathExtension.lowercased()) {
-                    candidates.append(url)
-                }
-            }
-        }
-        return candidates.sorted { lhs, rhs in
-            if lhs.pathComponents.count != rhs.pathComponents.count {
-                return lhs.pathComponents.count < rhs.pathComponents.count
-            }
-            return lhs.path < rhs.path
-        }.first
-    }
-
-    private static func licenseText(in directory: URL) -> String? {
-        for name in ["LICENSE", "LICENSE.txt", "LICENSE.md", "LICENCE", "COPYING", "README.md", "README.txt"] {
-            let candidate = directory.appendingPathComponent(name)
-            if let data = try? Data(contentsOf: candidate), let text = String(data: data, encoding: .utf8), !text.isEmpty {
-                return String(text.prefix(8000))
-            }
-        }
-        return nil
-    }
 
     static func errorText(for error: ModelManagerError) -> String {
         switch error {
         case .fileNotFound:
             return "The picked file could not be read."
         case .unsupportedFormat:
-            return "Unsupported file. Use a .mlmodelc, .mlmodel, .mlpackage file, or a .zip containing one of these."
+            return "Unsupported file. Use an .onnx model file (and optionally its .index)."
         case let .tooLarge(limit, _):
             let megabytes = Int(limit / (1024 * 1024))
             return "The file is larger than the \(megabytes) MB limit."
-        case .downloadFailed, .checksumMismatch:
-            return "The file could not be read or verified."
-        case .downloadRejected:
-            return "The file was rejected."
-        case .compilationFailed:
-            return "The model could not be compiled by Core ML."
-        case .incompatibleModel:
-            return "Core ML could not load this model."
-        case .noLicenseAccepted:
-            return "Accept the model's licence before using it."
         case .storageUnavailable:
-            return "Not enough free space to import this model."
+            return "Not enough free space to import this file."
         }
     }
 
     static func sizeText(for bytes: Int64) -> String {
         return String(format: "%.1f MB", Double(bytes) / 1_000_000.0)
     }
+
+    /// Import every picked file off the main thread, then pair any `.index` with the first
+    /// `.onnx` imported in the same batch (or the newest model still missing one). Returns the
+    /// user-facing outcome.
+    static func importPickedFiles(at urls: [URL]) -> String {
+        let manager = VoiceStudio.shared.models
+        var importedModel: ModelDescriptor?
+        var pendingIndexes: [ModelDescriptor] = []
+        var lastError: String?
+
+        for url in urls {
+            let isScoped = url.startAccessingSecurityScopedResource()
+            var descriptor: ModelDescriptor?
+            var failure: ModelManagerError?
+            _ = manager.importModel(from: url, source: "Files").start(next: { imported in
+                descriptor = imported
+            }, error: { error in
+                failure = error
+            }, completed: {
+            })
+            if isScoped {
+                url.stopAccessingSecurityScopedResource()
+            }
+            if let descriptor = descriptor {
+                if descriptor.format == .onnx {
+                    if importedModel == nil {
+                        importedModel = descriptor
+                    }
+                } else {
+                    pendingIndexes.append(descriptor)
+                }
+            } else if let failure = failure {
+                lastError = self.errorText(for: failure)
+            }
+        }
+
+        var paired = 0
+        for index in pendingIndexes {
+            let target = importedModel ?? manager.usableModels().first(where: { $0.indexFileName == nil })
+            if let target = target, manager.attachIndex(modelIdentifier: target.identifier, indexIdentifier: index.identifier) != nil {
+                paired += 1
+            }
+        }
+
+        if let importedModel = importedModel {
+            if paired > 0 {
+                return "Imported \(importedModel.displayName) with its index."
+            }
+            return "Imported \(importedModel.displayName)."
+        }
+        if paired > 0 {
+            return "Index attached to the newest model."
+        }
+        return lastError ?? "Nothing was imported."
+    }
 }
 
 private final class VoiceStudioModelPickerDelegate: NSObject, UIDocumentPickerDelegate {
-    private let completion: (URL?) -> Void
+    private let completion: ([URL]) -> Void
 
-    init(completion: @escaping (URL?) -> Void) {
+    init(completion: @escaping ([URL]) -> Void) {
         self.completion = completion
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        self.completion(urls.first)
+        self.completion(urls)
     }
 
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        self.completion(nil)
+        self.completion([])
     }
 }
 
@@ -221,7 +174,7 @@ private enum VoiceStudioModelsEntry: ItemListNodeEntry {
         case .formatsInfo:
             return ItemListTextItem(
                 presentationData: presentationData,
-                text: .plain("Supported files: .mlmodelc, .mlmodel, .mlpackage, or a .zip containing one of these. PyTorch weights (.pth, .onnx, RVC) are not supported — Core ML cannot run them."),
+                text: .plain("Supported files: an .onnx voice model and, optionally, its .index retrieval file. PyTorch weights (.pth) are not supported — convert them to .onnx first."),
                 sectionId: self.section
             )
 
@@ -244,14 +197,16 @@ private enum VoiceStudioModelsEntry: ItemListNodeEntry {
             )
 
         case .model(_, let descriptor):
-            let status = descriptor.licenseAccepted ? "Ready" : "License required — tap to review"
+            let pairing = descriptor.format == .onnx
+                ? (descriptor.indexFileName != nil ? "index attached" : "no index")
+                : "retrieval index"
             return ItemListCheckboxItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
                 title: descriptor.displayName,
-                subtitle: "\(descriptor.format.rawValue) • \(VoiceStudioModelImport.sizeText(for: descriptor.byteSize)) • \(status)",
+                subtitle: "\(descriptor.format.rawValue) • \(VoiceStudioModelImport.sizeText(for: descriptor.byteSize)) • \(pairing)",
                 style: .left,
-                checked: descriptor.licenseAccepted,
+                checked: descriptor.format == .onnx && descriptor.indexFileName != nil,
                 zeroSeparatorInsets: false,
                 sectionId: self.section,
                 action: { [weak arguments] in
@@ -280,7 +235,7 @@ private final class VoiceStudioModelsArguments {
 
     init(context: AccountContext) {
         self.context = context
-        let state = VoiceStudioModelsState(models: VoiceStudio.shared.models.models())
+        let state = VoiceStudioModelsState(models: VoiceStudio.shared.allModels())
         self.state = state
         self.statePromise = ValuePromise<VoiceStudioModelsState>(state, ignoreRepeated: true)
     }
@@ -289,14 +244,9 @@ private final class VoiceStudioModelsArguments {
         self.statePromise.set(self.state)
     }
 
-    /// Re-read the manager's index. Called after every mutation, so the list shows what is
-    /// actually stored, not what this screen thinks happened.
+    /// Re-read the manager's index, so the list shows what is actually stored.
     private func reload(statusText: String?) {
-        self.state.models = VoiceStudio.shared.models.models()
-        if let pending = self.state.pendingLicenseIdentifier,
-           self.state.models.first(where: { $0.identifier == pending })?.licenseAccepted != false {
-            self.state.pendingLicenseIdentifier = nil
-        }
+        self.state.models = VoiceStudio.shared.allModels()
         if let statusText = statusText {
             self.state.statusText = statusText
         }
@@ -305,32 +255,20 @@ private final class VoiceStudioModelsArguments {
     }
 
     func tapModel(_ descriptor: ModelDescriptor) {
-        if descriptor.licenseAccepted {
-            self.state.statusText = "\(descriptor.displayName) is ready. Open a voice and select it under AI MODEL in the voice editor."
-            self.publish()
-            return
+        if descriptor.format == .onnx {
+            self.state.statusText = "\(descriptor.displayName) is stored and ready to select as a character voice."
+        } else {
+            self.state.statusText = "\(descriptor.displayName) is an unpaired retrieval index. Import it together with its .onnx model, or swipe to delete it."
         }
-        if self.state.pendingLicenseIdentifier != descriptor.identifier {
-            self.state.pendingLicenseIdentifier = descriptor.identifier
-            if let licenseText = descriptor.licenseText, !licenseText.isEmpty {
-                self.state.statusText = "License for \(descriptor.displayName):\n\(licenseText)\n\nTap the model again to accept."
-            } else {
-                self.state.statusText = "No license text was supplied for \(descriptor.displayName). Tap it again to accept and enable it."
-            }
-            self.publish()
-            return
-        }
-        _ = VoiceStudio.shared.models.acceptLicense(identifier: descriptor.identifier)
-        self.state.pendingLicenseIdentifier = nil
-        self.reload(statusText: "License accepted for \(descriptor.displayName). Select it in a voice under AI MODEL.")
+        self.publish()
     }
 
     func deleteModel(_ descriptor: ModelDescriptor) {
         let identifier = descriptor.identifier
         let name = descriptor.displayName
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            // Voices pointing at a deleted model would silently fall back to DSP-only; clear the
-            // reference instead, so what the editor shows is what will run.
+            // Voices pointing at a deleted model would silently fall back to the effect; clear
+            // the reference instead, so what the UI shows is what will run.
             for profile in VoiceStudio.shared.profilesList() where profile.modelIdentifier == identifier {
                 var updated = profile
                 updated.modelIdentifier = nil
@@ -338,38 +276,23 @@ private final class VoiceStudioModelsArguments {
             }
             _ = VoiceStudio.shared.models.deleteModel(identifier: identifier).start()
             DispatchQueue.main.async {
-                self?.state.isImporting = false
                 self?.reload(statusText: "Deleted \(name).")
             }
         }
     }
 
-    func importPicked(_ url: URL) {
-        guard !self.state.isImporting else { return }
+    func importPicked(_ urls: [URL]) {
+        guard !urls.isEmpty, !self.state.isImporting else { return }
         self.state.isImporting = true
-        self.state.statusText = "Importing \(url.lastPathComponent)…"
+        self.state.statusText = "Importing…"
         self.publish()
 
-        // The import copy is asked for (`asCopy: true`), but hold the picked URL open for the
-        // whole read anyway: hashing and copying happen on the background queue below.
-        let isScoped = url.startAccessingSecurityScopedResource()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = VoiceStudioModelImport.importPickedFile(at: url)
-            if isScoped {
-                url.stopAccessingSecurityScopedResource()
-            }
+            let status = VoiceStudioModelImport.importPickedFiles(at: urls)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.state.isImporting = false
-                if let descriptor = result.descriptor {
-                    if descriptor.licenseAccepted {
-                        self.reload(statusText: "Imported \(descriptor.displayName). It is ready — select it in a voice under AI MODEL.")
-                    } else {
-                        self.reload(statusText: "Imported \(descriptor.displayName). Tap it to review its license, then tap again to accept.")
-                    }
-                } else {
-                    self.reload(statusText: result.errorText ?? "The model could not be imported.")
-                }
+                self.reload(statusText: status)
             }
         }
     }
@@ -378,9 +301,8 @@ private final class VoiceStudioModelsArguments {
 // MARK: - Screen
 
 extension VoiceStudio {
-    /// The AI models screen behind the AI Models row: import from Files, review and accept a
-    /// model's licence, delete a model (swipe). Selecting which model a voice uses happens in
-    /// the voice editor, under AI MODEL — this screen only manages what is stored.
+    /// The AI models screen behind the AI Models row: import `.onnx`/`.index` files from Files
+    /// and delete stored models (swipe). Which model a voice uses is chosen in Settings.
     func makeModelsScreen(context: AccountContext, onChanged: (() -> Void)?) -> ViewController {
         let arguments = VoiceStudioModelsArguments(context: context)
         arguments.onChanged = onChanged
@@ -424,15 +346,15 @@ extension VoiceStudio {
         arguments.presentPicker = { [weak controller, weak arguments] in
             guard let controller = controller, let arguments = arguments, !arguments.state.isImporting else { return }
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: VoiceStudioModelImport.supportedContentTypes, asCopy: true)
-            let delegate = VoiceStudioModelPickerDelegate { [weak arguments] url in
+            let delegate = VoiceStudioModelPickerDelegate { [weak arguments] urls in
                 arguments?.pickerDelegate = nil
-                if let url = url {
-                    arguments?.importPicked(url)
+                if !urls.isEmpty {
+                    arguments?.importPicked(urls)
                 }
             }
             arguments.pickerDelegate = delegate
             picker.delegate = delegate
-            picker.allowsMultipleSelection = false
+            picker.allowsMultipleSelection = true
             if let popover = picker.popoverPresentationController {
                 popover.sourceView = controller.view
                 popover.sourceRect = CGRect(x: controller.view.bounds.midX, y: controller.view.bounds.midY, width: 1.0, height: 1.0)

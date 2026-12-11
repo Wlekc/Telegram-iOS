@@ -8,17 +8,18 @@ public enum VoiceProfileError: Error, Equatable {
     case storageUnavailable
 }
 
-/// One saved voice configuration: an effect chain, an optional model, and a processing mode.
+/// One saved voice configuration: the simple effect (pitch/formant/volume), an optional model,
+/// and a processing mode.
 ///
-/// A profile is pure data. It carries no DSP objects and no model handles, so it can be stored,
-/// copied between devices through Telegram's own sync if that is ever wanted, and loaded without
-/// pulling a model into memory — the engine asks for the model only when a recording is processed.
-public struct VoiceProfile: Equatable, Codable {
+/// A profile is pure data. It carries no DSP objects and no model handles, so it can be stored
+/// and loaded without pulling a model into memory — the engine asks for the model only when a
+/// recording is processed.
+public struct VoiceProfile: Equatable {
     public var id: String
     public var name: String
-    /// The effect chain, as a persisted specification rather than live objects.
-    public var chain: AudioEffectFactory.ChainSpec
-    /// Identifier of the model to use, or nil for DSP-only processing.
+    /// The simple effect: pitch in semitones, formant ratio, volume in decibels.
+    public var effect: VoiceEffectSettings
+    /// Identifier of the model to use, or nil for effect-only processing.
     public var modelIdentifier: String?
     public var mode: ProcessingMode
     /// Whether this profile is the fallback for chats with no profile of their own.
@@ -29,7 +30,7 @@ public struct VoiceProfile: Equatable, Codable {
     public init(
         id: String = UUID().uuidString.lowercased(),
         name: String,
-        chain: AudioEffectFactory.ChainSpec = AudioEffectFactory.Preset.natural.spec,
+        effect: VoiceEffectSettings = VoiceEffectPreset.natural.settings,
         modelIdentifier: String? = nil,
         mode: ProcessingMode = .studio,
         isGlobalDefault: Bool = false,
@@ -38,17 +39,77 @@ public struct VoiceProfile: Equatable, Codable {
     ) {
         self.id = id
         self.name = name
-        self.chain = chain
+        self.effect = effect
         self.modelIdentifier = modelIdentifier
         self.mode = mode
         self.isGlobalDefault = isGlobalDefault
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
+}
 
-    /// Build the live chain this profile describes.
-    public func makeChain() -> AudioEffectChain {
-        return AudioEffectFactory.makeChain(spec: self.chain)
+extension VoiceProfile: Codable {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, effect, modelIdentifier, mode, isGlobalDefault, createdAt, updatedAt
+        case legacyChain = "chain"
+    }
+
+    /// The pre-simplification profile shape: an effect chain of identifier/parameter pairs. Only
+    /// the pitch-shift entry carries over (ratio to semitones, formant ratio); the removed
+    /// effects (noise reduction, compressor, EQ, ...) are dropped, which degrades an old profile
+    /// to the pitch/formant it had instead of losing it entirely.
+    private struct LegacyChain: Decodable {
+        struct LegacyEffect: Decodable {
+            var identifier: String
+            var parameters: [String: Float]
+        }
+        var effects: [LegacyEffect]
+
+        var migratedSettings: VoiceEffectSettings {
+            var semitones: Float = 0
+            var formant: Float = 1
+            for effect in self.effects where effect.identifier == "pitchShift" {
+                if let pitch = effect.parameters["pitch"], pitch > 0 {
+                    semitones = 12 * log2(pitch)
+                }
+                if let value = effect.parameters["formant"] {
+                    formant = value
+                }
+            }
+            return VoiceEffectSettings(pitchSemitones: semitones, formantRatio: formant, volumeDb: 0)
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        if let effect = try container.decodeIfPresent(VoiceEffectSettings.self, forKey: .effect) {
+            self.effect = effect
+        } else if let legacy = try container.decodeIfPresent(LegacyChain.self, forKey: .legacyChain) {
+            self.effect = legacy.migratedSettings
+        } else {
+            self.effect = .identity
+        }
+        self.modelIdentifier = try container.decodeIfPresent(String.self, forKey: .modelIdentifier)
+        self.mode = try container.decodeIfPresent(ProcessingMode.self, forKey: .mode) ?? .studio
+        self.isGlobalDefault = try container.decodeIfPresent(Bool.self, forKey: .isGlobalDefault) ?? false
+        self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(self.id, forKey: .id)
+        try container.encode(self.name, forKey: .name)
+        try container.encode(self.effect, forKey: .effect)
+        if let modelIdentifier = self.modelIdentifier {
+            try container.encode(modelIdentifier, forKey: .modelIdentifier)
+        }
+        try container.encode(self.mode, forKey: .mode)
+        try container.encode(self.isGlobalDefault, forKey: .isGlobalDefault)
+        try container.encode(self.createdAt, forKey: .createdAt)
+        try container.encode(self.updatedAt, forKey: .updatedAt)
     }
 }
 
@@ -183,7 +244,7 @@ public final class VoiceProfileStore: @unchecked Sendable {
                     self.profiles[id] = VoiceProfile(
                         id: existing.id,
                         name: existing.name,
-                        chain: existing.chain,
+                        effect: existing.effect,
                         modelIdentifier: existing.modelIdentifier,
                         mode: existing.mode,
                         isGlobalDefault: false,
@@ -266,7 +327,7 @@ public final class VoiceProfileStore: @unchecked Sendable {
     }
 
     /// A fresh profile seeded from a preset, ready to be renamed by the user.
-    public func makeProfile(name: String, preset: AudioEffectFactory.Preset) -> VoiceProfile {
-        return VoiceProfile(name: name, chain: preset.spec, mode: .studio)
+    public func makeProfile(name: String, preset: VoiceEffectPreset) -> VoiceProfile {
+        return VoiceProfile(name: name, effect: preset.settings, mode: .studio)
     }
 }

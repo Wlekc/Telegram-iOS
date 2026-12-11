@@ -1,179 +1,121 @@
 import XCTest
 @testable import VoiceStudioAudioEngine
 
-/// Pins the DSP maths without a device: a filter's coefficients come from the RBJ cookbook, and
-/// the compressor's static curve is what the user perceives as "how much it clamps".
+/// Pins the simple pitch/formant/volume DSP on short synthetic audio: output length is preserved,
+/// nothing is NaN or clipped, an octave up really does halve the period, and identity settings
+/// pass the signal through untouched. No model, no device, no long buffers.
 final class AudioEngineDSPTests: XCTestCase {
 
-    // MARK: - Biquad design
+    private let sampleRate = 48000.0
 
-    func testLowPassCutsAboveCorner() {
-        let filter = BiquadFilter()
-        let sampleRate = 44100.0
-        filter.design(.lowPass, frequency: 1000, sampleRate: sampleRate)
-
-        let atDC = filter.magnitudeDB(at: 10, sampleRate: sampleRate)
-        let atCorner = filter.magnitudeDB(at: 1000, sampleRate: sampleRate)
-        let farAbove = filter.magnitudeDB(at: 16000, sampleRate: sampleRate)
-
-        // Passband flat, ~-3 dB at the corner, deeply attenuated well above it.
-        XCTAssertGreaterThanOrEqual(atDC, -0.5, "a low-pass must not attenuate below its corner")
-        XCTAssertLessThan(atCorner, 0, "the corner itself is where the response is already falling")
-        XCTAssertLessThan(farAbove, -30, "16 kHz through a 1 kHz low-pass must be gone")
-    }
-
-    func testHighPassRejectsRumble() {
-        let filter = BiquadFilter()
-        let sampleRate = 44100.0
-        filter.design(.highPass, frequency: 80, sampleRate: sampleRate)
-
-        let rumble = filter.magnitudeDB(at: 20, sampleRate: sampleRate)
-        let voice = filter.magnitudeDB(at: 1000, sampleRate: sampleRate)
-
-        XCTAssertLessThan(rumble, -10, "20 Hz rumble must be rejected")
-        XCTAssertGreaterThan(voice, -1, "the voice band must pass through")
-    }
-
-    func testPeakingBoostIsPositiveAndCutIsNegative() {
-        let sampleRate = 44100.0
-
-        let boost = BiquadFilter()
-        boost.design(.peaking, frequency: 3000, sampleRate: sampleRate, q: 1.0, gainDB: 6)
-        let boostAtCentre = boost.magnitudeDB(at: 3000, sampleRate: sampleRate)
-        XCTAssertGreaterThan(boostAtCentre, 5, "a +6 dB peaking filter must boost at its centre")
-
-        let cut = BiquadFilter()
-        cut.design(.peaking, frequency: 3000, sampleRate: sampleRate, q: 1.0, gainDB: -6)
-        let cutAtCentre = cut.magnitudeDB(at: 3000, sampleRate: sampleRate)
-        XCTAssertLessThan(cutAtCentre, -5, "a -6 dB peaking filter must cut at its centre")
-    }
-
-    func testDesignClampsAboveNyquist() {
-        let filter = BiquadFilter()
-        // A slider can be dragged past Nyquist; the design must clamp rather than produce NaN.
-        filter.design(.lowPass, frequency: 999999, sampleRate: 44100)
-        let db = filter.magnitudeDB(at: 1000, sampleRate: 44100)
-        XCTAssertFalse(db.isNaN, "a frequency above Nyquist must clamp, not NaN")
-    }
-
-    func testFilterStateCarriesAcrossChunks() {
-        // Processing one long buffer and processing it as two chunks must give the same result —
-        // otherwise a recording would sound different depending on how the engine split it.
-        let sampleRate = 44100.0
-        let input = (0 ..< 2048).map { Float(sin(2.0 * Double($0) * 2 * .pi * 440.0 / sampleRate)) }
-
-        let whole = BiquadFilter()
-        whole.design(.bandPass, frequency: 440, sampleRate: sampleRate)
-        var wholeOut = input
-        whole.process(&wholeOut)
-
-        let chunked = BiquadFilter()
-        chunked.design(.bandPass, frequency: 440, sampleRate: sampleRate)
-        var head = Array(input[..<512])
-        var tail = Array(input[512...])
-        chunked.process(&head)
-        chunked.process(&tail)
-        let chunkedOut = head + tail
-
-        XCTAssertEqual(wholeOut.count, chunkedOut.count)
-        for i in 0 ..< wholeOut.count {
-            XCTAssertEqual(wholeOut[i], chunkedOut[i], accuracy: 1e-5,
-                           "state must carry across chunk boundaries (index \(i))")
+    private func sine(frequency: Double = 440, seconds: Double = 0.5, amplitude: Float = 0.5) -> [Float] {
+        let count = Int(seconds * self.sampleRate)
+        return (0 ..< count).map {
+            Float(sin(2.0 * Double.pi * frequency * Double($0) / self.sampleRate)) * amplitude
         }
     }
 
-    // MARK: - Compressor static curve
-
-    func testCompressorDoesNotTouchSignalBelowThreshold() {
-        let compressor = CompressorEffect()
-        compressor.setParameter(identifier: "threshold", value: -20)
-        compressor.setParameter(identifier: "ratio", value: 4)
-        compressor.setParameter(identifier: "knee", value: 0)
-
-        XCTAssertEqual(compressor.gainReductionDB(forLevel: -40), 0, accuracy: 0.001,
-                       "well below threshold there must be no gain reduction")
-        XCTAssertEqual(compressor.gainReductionDB(forLevel: -20), 0, accuracy: 0.001,
-                       "exactly at threshold there must be no gain reduction")
+    /// Dominant frequency by zero-crossing rate over the middle half of the buffer, robust enough
+    /// for a pure tone at these shifts without pulling in an FFT assertion.
+    private func dominantFrequency(_ samples: [Float]) -> Double {
+        let mid = samples.count / 4
+        let slice = samples[mid ..< (samples.count - mid)]
+        var crossings = 0
+        for i in 1 ..< slice.count {
+            if (slice[i - 1] < 0 && slice[i] >= 0) || (slice[i - 1] >= 0 && slice[i] < 0) {
+                crossings += 1
+            }
+        }
+        let seconds = Double(slice.count) / self.sampleRate
+        return Double(crossings) / 2.0 / seconds
     }
 
-    func testCompressorSlopesAboveThreshold() {
-        let compressor = CompressorEffect()
-        compressor.setParameter(identifier: "threshold", value: -20)
-        compressor.setParameter(identifier: "ratio", value: 4)
-        compressor.setParameter(identifier: "knee", value: 0)
-
-        // 4:1 means a 20 dB overshoot leaves the compressor 5 dB over threshold: -15 dB.
-        let reduction = compressor.gainReductionDB(forLevel: 0)
-        XCTAssertEqual(reduction, -15, accuracy: 0.01,
-                       "4:1 from a -20 dB threshold must leave -15 dB, got \(reduction)")
-    }
-
-    func testCompressorSofterRatioReducesLess() {
-        let soft = CompressorEffect()
-        soft.setParameter(identifier: "threshold", value: -20)
-        soft.setParameter(identifier: "ratio", value: 2)
-        soft.setParameter(identifier: "knee", value: 0)
-
-        let hard = CompressorEffect()
-        hard.setParameter(identifier: "threshold", value: -20)
-        hard.setParameter(identifier: "ratio", value: 8)
-        hard.setParameter(identifier: "knee", value: 0)
-
-        let softReduction = soft.gainReductionDB(forLevel: 0)
-        let hardReduction = hard.gainReductionDB(forLevel: 0)
-        XCTAssertGreaterThan(softReduction, hardReduction,
-                             "a lower ratio must reduce less for the same input")
-    }
-
-    func testCompressorSoftKneeHasNoKink() {
-        let compressor = CompressorEffect()
-        compressor.setParameter(identifier: "threshold", value: -20)
-        compressor.setParameter(identifier: "ratio", value: 4)
-        compressor.setParameter(identifier: "knee", value: 12)
-
-        // Either side of the knee the curve must be continuous: no jump as the level crosses.
-        let below = compressor.gainReductionDB(forLevel: -26)
-        let above = compressor.gainReductionDB(forLevel: -14)
-        XCTAssertGreaterThanOrEqual(below, -0.001)
-        XCTAssertLessThan(above, 0)
-        // And the slope across the knee must not be discontinuous: sample three points.
-        let a = compressor.gainReductionDB(forLevel: -25)
-        let b = compressor.gainReductionDB(forLevel: -20)
-        let c = compressor.gainReductionDB(forLevel: -15)
-        XCTAssertLessThan(b, a, "the curve must fall monotonically through the knee")
-        XCTAssertLessThan(c, b, "the curve must fall monotonically through the knee")
-    }
-
-    // MARK: - Chain
-
-    func testEmptyChainPassesInputThrough() {
-        let chain = AudioEffectChain()
-        let input: [Float] = [0.1, -0.2, 0.3, -0.4]
-        var processed = input
-        chain.process(&processed, sampleRate: 44100)
-        XCTAssertEqual(processed, input, "an empty chain must not alter the signal")
-    }
-
-    func testChainRunsEffectsInOrder() {
-        // Two gains in series must multiply regardless of which is first; the *order* check comes
-        // from a pair where order matters — a boost then a compressor clamps differently than the
-        // reverse. Here we only pin that both ran.
-        let chain = AudioEffectChain(effects: [EqualizerEffect()])
-        var samples = [Float](repeating: 0.25, count: 64)
-        chain.process(&samples, sampleRate: 44100)
-        XCTAssertEqual(samples.count, 64, "the chain must preserve the sample count")
-        for s in samples {
-            XCTAssertFalse(s.isNaN, "the chain must not produce NaN")
+    private func assertClean(_ samples: [Float], _ message: String) {
+        for sample in samples {
+            XCTAssertTrue(sample.isFinite, "\(message): non-finite sample")
+            XCTAssertLessThanOrEqual(abs(sample), 1.0, "\(message): sample exceeds full scale")
         }
     }
 
-    func testRealtimeSupportReflectsLookahead() {
-        let compressor = CompressorEffect()
-        XCTAssertTrue(compressor.supportsRealtime, "without look-ahead a compressor is realtime-capable")
+    func testIdentitySettingsPassSignalThrough() {
+        let input = self.sine()
+        let output = VoiceEffectProcessor.process(input, sampleRate: self.sampleRate, effect: .identity)
+        XCTAssertEqual(output, input)
+    }
 
-        compressor.setParameter(identifier: "lookahead", value: 5)
-        XCTAssertFalse(compressor.supportsRealtime, "look-ahead must take the effect out of realtime mode")
-        XCTAssertGreaterThan(compressor.latencySamples(sampleRate: 44100), 0,
-                             "look-ahead must report its latency")
+    func testOctaveUpDoublesPitchAndPreservesLength() {
+        let input = self.sine()
+        let output = PitchShifter.pitchShift(input, semitones: 12)
+        XCTAssertEqual(output.count, input.count, "pitch shift must preserve duration")
+        self.assertClean(output, "octave up")
+        let frequency = self.dominantFrequency(output)
+        XCTAssertEqual(frequency, 880, accuracy: 60, "440 Hz shifted +12 semitones must land near 880 Hz, got \(frequency)")
+    }
+
+    func testOctaveDownHalvesPitchAndPreservesLength() {
+        let input = self.sine()
+        let output = PitchShifter.pitchShift(input, semitones: -12)
+        XCTAssertEqual(output.count, input.count, "pitch shift must preserve duration")
+        self.assertClean(output, "octave down")
+        let frequency = self.dominantFrequency(output)
+        XCTAssertEqual(frequency, 220, accuracy: 40, "440 Hz shifted -12 semitones must land near 220 Hz, got \(frequency)")
+    }
+
+    func testSmallShiftPreservesLengthAndIsClean() {
+        let input = self.sine(seconds: 1.0)
+        let output = VoiceEffectProcessor.process(input, sampleRate: self.sampleRate, effect: VoiceEffectSettings(pitchSemitones: 3, formantRatio: 1.1, volumeDb: 0))
+        XCTAssertEqual(output.count, input.count)
+        self.assertClean(output, "+3 semitones with formant")
+    }
+
+    func testFormantShiftPreservesLengthAndIsClean() {
+        // A spectral warp moves a pure tone's peak by design (that is what a formant is), so
+        // this pins the safety properties — length, finiteness, no clipping — and leaves
+        // perceived-pitch-on-real-voice to the device pass.
+        let input = self.sine()
+        let output = PitchShifter.formantWarp(input, ratio: 1.4, sampleRate: self.sampleRate)
+        XCTAssertEqual(output.count, input.count, "formant shift must not change duration")
+        self.assertClean(output, "formant 1.4")
+        XCTAssertFalse(output.isEmpty)
+    }
+
+    func testVolumeGainScalesAndNeverClips() {
+        let input = self.sine(amplitude: 0.9)
+        let output = VoiceEffectProcessor.process(input, sampleRate: self.sampleRate, effect: VoiceEffectSettings(volumeDb: 12))
+        XCTAssertEqual(output.count, input.count)
+        self.assertClean(output, "+12 dB")
+        let peak = output.map { abs($0) }.max() ?? 0
+        XCTAssertLessThanOrEqual(peak, 0.999, "gain must saturate below full scale, got peak \(peak)")
+        XCTAssertGreaterThan(peak, 0.9, "+12 dB on a 0.9 sine must still be loud, got peak \(peak)")
+    }
+
+    func testVolumeCutAttenuates() {
+        let input = self.sine(amplitude: 0.8)
+        let output = VoiceEffectProcessor.process(input, sampleRate: self.sampleRate, effect: VoiceEffectSettings(volumeDb: -12))
+        let peak = output.map { abs($0) }.max() ?? 0
+        XCTAssertEqual(peak, 0.8 * powf(10.0, -12.0 / 20.0), accuracy: 0.02)
+    }
+
+    func testExtremeSettingsAreClampedNotNaN() {
+        let input = self.sine(seconds: 0.25)
+        let settings = VoiceEffectSettings(pitchSemitones: 96, formantRatio: 40, volumeDb: 96)
+        XCTAssertEqual(settings.pitchSemitones, 12)
+        XCTAssertEqual(settings.formantRatio, 2.0)
+        XCTAssertEqual(settings.volumeDb, 12)
+        let output = VoiceEffectProcessor.process(input, sampleRate: self.sampleRate, effect: settings)
+        XCTAssertEqual(output.count, input.count)
+        self.assertClean(output, "extreme settings")
+    }
+
+    func testEmptyInputStaysEmpty() {
+        let output = VoiceEffectProcessor.process([], sampleRate: self.sampleRate, effect: VoiceEffectSettings(pitchSemitones: 6, formantRatio: 1.3, volumeDb: 6))
+        XCTAssertTrue(output.isEmpty)
+    }
+
+    func testEngineRefusesOverlongInput() {
+        let engine = AudioEngine(configuration: AudioEngine.Configuration(maximumDuration: 0.01))
+        let result = engine.process(samples: self.sine(seconds: 0.5), sampleRate: self.sampleRate, effect: VoiceEffectSettings(pitchSemitones: 2))
+        XCTAssertNil(result.samples)
+        XCTAssertEqual(result.error, .outOfMemory)
     }
 }

@@ -22,7 +22,7 @@ final class ProcessingTests: XCTestCase {
 
     func testDecodeFailureReturnsOriginal() {
         let processor = VoiceMessageProcessor()
-        let profile = VoiceProfile(name: "test", chain: AudioEffectFactory.Preset.natural.spec)
+        let profile = VoiceProfile(name: "test", effect: VoiceEffectPreset.deep.settings)
         let garbage = Data(repeating: 0xAB, count: 4096)
         let result = processor.process(
             VoiceMessageProcessor.Input(original: garbage, profile: profile, mode: .studio)
@@ -31,65 +31,62 @@ final class ProcessingTests: XCTestCase {
         XCTAssertEqual(result.data, garbage)
         XCTAssertTrue(result.isOriginal)
         XCTAssertEqual(result.reason, .decodeFailed)
+        XCTAssertNotNil(result.statusText, "a failure the user would notice must carry a message")
     }
 
     func testSuccessfulProcessingReturnsProcessedAudio() throws {
         let processor = VoiceMessageProcessor()
-        // A profile that boosts, so the output is observably different from the input.
-        var spec = AudioEffectFactory.Preset.radio.spec
-        spec.effects = [AudioEffectFactory.EffectSpec(identifier: "compressor", parameters: ["enabled": 1, "threshold": -18, "ratio": 8, "makeup": 12])]
-        let profile = VoiceProfile(name: "test", chain: spec, mode: .studio)
+        // A profile that lowers pitch, so the output is observably different from the input.
+        let profile = VoiceProfile(name: "test", effect: VoiceEffectSettings(pitchSemitones: -5, formantRatio: 0.85, volumeDb: 0))
 
         let original = try OggOpusCodec.encode(samples: Self.noisyVoice(seconds: 2.0))
         let result = processor.process(
             VoiceMessageProcessor.Input(original: original, profile: profile, mode: .studio)
         )
 
-        XCTAssertFalse(result.isOriginal, "a valid message through a working chain must be processed")
+        XCTAssertFalse(result.isOriginal, "a valid message through a working effect must be processed")
         XCTAssertNil(result.reason)
         XCTAssertGreaterThan(result.data.count, 0, "the processed output must be a non-empty file")
+        XCTAssertNotEqual(result.data, original, "a -5 semitone shift must change the bytes")
+    }
+
+    func testIdentityEffectReturnsOriginalUnchanged() {
+        let processor = VoiceMessageProcessor()
+        let profile = VoiceProfile(name: "test", effect: .identity)
+        let original = try! OggOpusCodec.encode(samples: Self.sine(seconds: 1.0))
+
+        let result = processor.process(
+            VoiceMessageProcessor.Input(original: original, profile: profile, mode: .studio)
+        )
+        // Identity is "Original" by definition: no decode, no encode, byte-identical out.
+        XCTAssertEqual(result.data, original)
+        XCTAssertTrue(result.isOriginal)
+        XCTAssertNil(result.reason)
     }
 
     func testFailurePathStillYieldsSendableData() {
-        // A model that always fails must not block the original being sent.
         let processor = VoiceMessageProcessor()
-        let profile = VoiceProfile(name: "test", chain: AudioEffectFactory.Preset.natural.spec, mode: .studio)
+        let profile = VoiceProfile(name: "test", effect: VoiceEffectPreset.deep.settings)
         let original = try! OggOpusCodec.encode(samples: Self.sine(seconds: 1.0))
 
-        // The processor holds the original independently; even if every stage fails, the bytes come
-        // back. This is asserted directly against the contract, not against a particular failure.
         let result = processor.process(
             VoiceMessageProcessor.Input(original: original, profile: profile, mode: .studio)
         )
         XCTAssertFalse(result.data.isEmpty)
-        // Either the processed bytes or the original — one of these must hold.
         XCTAssertTrue(result.data == original || result.isOriginal == false)
     }
 
-    func testLowPowerRefusesModelRequiringMode() {
-        // With low power on and a model that cannot run cheaply, the processor must not claim it
-        // can process, because it would not keep the device alive.
+    func testLowPowerStillProcessesSimpleEffect() {
+        // The simple effect is cheap enough that low-power does not change the path: it still
+        // produces output and never crashes or empties the result.
         let processor = VoiceMessageProcessor()
-        let profile = VoiceProfile(name: "test", chain: AudioEffectFactory.Preset.natural.spec, mode: .studio)
+        let profile = VoiceProfile(name: "test", effect: VoiceEffectPreset.bright.settings)
         let original = try! OggOpusCodec.encode(samples: Self.sine(seconds: 0.5))
         let result = processor.process(
             VoiceMessageProcessor.Input(original: original, profile: profile, mode: .studio, lowPower: true)
         )
-        // A DSP-only chain under low power still produces output; what must not happen is a crash
-        // or an empty result.
         XCTAssertFalse(result.data.isEmpty)
-    }
-
-    func testEmptyChainStillProducesSendableAudio() throws {
-        let processor = VoiceMessageProcessor()
-        let profile = VoiceProfile(name: "test", chain: AudioEffectFactory.ChainSpec(effects: []), mode: .studio)
-        let original = try OggOpusCodec.encode(samples: Self.sine(seconds: 1.0))
-        let result = processor.process(
-            VoiceMessageProcessor.Input(original: original, profile: profile, mode: .studio)
-        )
-        // An empty chain is a pass-through; the result must still be valid audio, never empty.
-        XCTAssertFalse(result.data.isEmpty)
-        XCTAssertNil(result.reason)
+        XCTAssertFalse(result.isOriginal)
     }
 }
 
@@ -102,8 +99,7 @@ extension ProcessingTests {
         }
     }
 
-    /// A sine plus a noise floor, which is what the noise-reduction and compressor paths are meant
-    /// to act on.
+    /// A sine plus a noise floor, so the effect has something non-trivial to transform.
     static func noisyVoice(seconds: Double, sampleRate: Double = 48000) -> [Float] {
         let count = Int(seconds * sampleRate)
         var output = [Float]()

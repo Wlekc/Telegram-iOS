@@ -1983,50 +1983,31 @@ plist_fragment(
                 <string>public.data</string>
             </array>
             <key>UTTypeDescription</key>
-            <string>Core ML Model</string>
+            <string>ONNX Model</string>
             <key>UTTypeIdentifier</key>
-            <string>org.telegram.Telegram-iOS.mlmodel</string>
+            <string>org.telegram.Telegram-iOS.onnx</string>
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key>
                 <array>
-                    <string>mlmodel</string>
+                    <string>onnx</string>
                 </array>
             </dict>
         </dict>
         <dict>
             <key>UTTypeConformsTo</key>
             <array>
-                <string>public.package</string>
                 <string>public.data</string>
             </array>
             <key>UTTypeDescription</key>
-            <string>Core ML Model Package</string>
+            <string>ONNX Retrieval Index</string>
             <key>UTTypeIdentifier</key>
-            <string>org.telegram.Telegram-iOS.mlpackage</string>
+            <string>org.telegram.Telegram-iOS.index</string>
             <key>UTTypeTagSpecification</key>
             <dict>
                 <key>public.filename-extension</key>
                 <array>
-                    <string>mlpackage</string>
-                </array>
-            </dict>
-        </dict>
-        <dict>
-            <key>UTTypeConformsTo</key>
-            <array>
-                <string>public.package</string>
-                <string>public.data</string>
-            </array>
-            <key>UTTypeDescription</key>
-            <string>Compiled Core ML Model</string>
-            <key>UTTypeIdentifier</key>
-            <string>org.telegram.Telegram-iOS.mlmodelc</string>
-            <key>UTTypeTagSpecification</key>
-            <dict>
-                <key>public.filename-extension</key>
-                <array>
-                    <string>mlmodelc</string>
+                    <string>index</string>
                 </array>
             </dict>
         </dict>

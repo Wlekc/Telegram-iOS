@@ -13,9 +13,8 @@ import VoiceStudioProcessing
 
 // MARK: - Sections
 
-/// The three groups the screen is laid out in: the master switch and the mode, the profiles, and
-/// everything that decides how a recording is processed. Each is one `.blocks` card in the list,
-/// with a section header above it.
+/// The three groups the screen is laid out in: the master switch and the mode, the voices, and
+/// everything else. Each is one `.blocks` card in the list, with a section header above it.
 private enum VoiceStudioSection: Int32 {
     case general
     case voiceProfiles
@@ -24,31 +23,22 @@ private enum VoiceStudioSection: Int32 {
 
 // MARK: - State
 
-/// Everything on the screen that can change while it is open: the switch, the counts read back
-/// from the stores, and the mode. It travels through a `ValuePromise`, so a store change publishes
-/// a new value and the list re-renders — the entries are a pure function of this state, never of a
-/// mutable field someone forgot to refresh.
+/// Everything on the screen that can change while it is open: the switch, the profiles, the model
+/// counts, and the mode. It travels through a `ValuePromise`, so a store change publishes a new
+/// value and the list re-renders — the entries are a pure function of this state.
 private struct VoiceStudioSettingsState: Equatable {
     var enabled: Bool
     var profiles: [VoiceProfile]
     var modelCount: Int
     var totalModelBytes: Int64
-    /// Number of effects this build actually ships, read from the factory rather than a literal:
-    /// a hardcoded "10" would keep saying 10 after an effect is added or removed.
-    var effectsCount: Int
     var currentMode: ProcessingMode
-    var canRunRealtime: Bool
 
     init(studio: VoiceStudio) {
         self.enabled = studio.isEnabled
         self.profiles = studio.profilesList()
         self.modelCount = studio.usableModels().count
         self.totalModelBytes = studio.totalModelBytes()
-        self.effectsCount = AudioEffectFactory.availableIdentifiers.count
-        // REAL-TIME is offered only when the engine has verified it can run, which it has not, so
-        // this stays false and the spec's "never show a mode as working until it is" holds.
         self.currentMode = .studio
-        self.canRunRealtime = false
     }
 
     /// The profile processing would use for an unbound chat, if any — the checkmark the preset
@@ -57,13 +47,13 @@ private struct VoiceStudioSettingsState: Equatable {
         return self.profiles.first(where: { $0.isGlobalDefault })
     }
 
-    /// The user's own voices: everything that is neither a built-in preset nor "no effect". Those
-    /// two have rows of their own, so only the rest are listed as editable profiles.
+    /// The user's own voices: everything that is neither a built-in preset nor identity. Those
+    /// have rows of their own, so only the rest are listed as editable profiles.
     var customProfiles: [VoiceProfile] {
-        let presetSpecs = AudioEffectFactory.Preset.allCases.map { $0.spec }
+        let presetSettings = VoiceEffectPreset.allCases.map { $0.settings }
         return self.profiles.filter { profile in
-            guard !profile.chain.effects.isEmpty else { return false }
-            return !presetSpecs.contains(profile.chain)
+            guard !profile.effect.isIdentity else { return false }
+            return !presetSettings.contains(profile.effect)
         }
     }
 }
@@ -75,7 +65,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
     case enabled
     case mode
     case profilesHeader
-    case preset(AudioEffectFactory.Preset)
+    case preset(VoiceEffectPreset)
     case noEffect
     case createCustomVoice
     case customProfile(index: Int, profile: VoiceProfile)
@@ -98,17 +88,15 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
         }
     }
 
-    /// Unique and ascending in list order. The list is diffed by this value, so two rows sharing
-    /// one (as the three headers used to, all at 0) merge into a single row that flickers between
-    /// their contents. Presets are numbered in their own band, and the custom voices start above
-    /// them so the section keeps its order as voices come and go.
+    /// Unique and ascending in list order: the list is diffed by this value, so shared ids would
+    /// merge distinct rows into one another.
     var stableId: Int64 {
         switch self {
         case .generalHeader: return 0
         case .enabled: return 1
         case .mode: return 2
         case .profilesHeader: return 10
-        case .preset(let preset): return 100 + Int64(AudioEffectFactory.Preset.allCases.firstIndex(of: preset) ?? 0)
+        case .preset(let preset): return 100 + Int64(VoiceEffectPreset.allCases.firstIndex(of: preset) ?? 0)
         case .noEffect: return 110
         case .createCustomVoice: return 111
         case .customProfile(let index, _): return 200 + Int64(index)
@@ -140,7 +128,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
             return ItemListSwitchItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
-                title: arguments.strings.voiceStudioEnabled,
+                title: "Voice Studio",
                 value: arguments.state.enabled,
                 sectionId: self.section,
                 style: .blocks,
@@ -150,19 +138,11 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
             )
 
         case .mode:
-            let label: String
-            switch arguments.state.currentMode {
-            case .studio: label = arguments.strings.modeStudio
-            case .quick: label = arguments.strings.modeQuick
-            case .realtime: label = arguments.strings.modeRealtime
-            }
-            // REAL-TIME is disclosed only when the engine has verified it can run, which is what the
-            // spec requires: a mode is never shown as working until it is.
             return ItemListDisclosureItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
-                title: arguments.strings.mode,
-                label: arguments.state.canRunRealtime ? label : arguments.strings.modeAvailable,
+                title: "Mode",
+                label: "Studio",
                 sectionId: self.section,
                 style: .blocks,
                 disclosureStyle: .none,
@@ -170,7 +150,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
             )
 
         case .preset(let preset):
-            let isActive = arguments.state.globalDefault?.chain == preset.spec
+            let isActive = arguments.state.globalDefault?.effect == preset.settings
             return ItemListCheckboxItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
@@ -185,7 +165,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
             )
 
         case .noEffect:
-            let isActive = arguments.state.globalDefault?.chain.effects.isEmpty == true
+            let isActive = arguments.state.globalDefault?.effect.isIdentity == true
             return ItemListCheckboxItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
@@ -214,38 +194,39 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 action: { [weak arguments] in arguments?.editProfile(profile) }
             )
+
         case .aiModels:
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: arguments.strings.aiModels, label: "\(arguments.state.modelCount)",
+                title: "AI Models", label: "\(arguments.state.modelCount)",
                 sectionId: self.section, style: .blocks,
                 action: { [weak arguments] in arguments?.openModels() }
             )
         case .audioEffects:
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: arguments.strings.audioEffects, label: "\(arguments.state.effectsCount)",
+                title: "Audio Effects", label: "\(VoiceEffectSettings.controlCount)",
                 sectionId: self.section, style: .blocks,
                 disclosureStyle: .none, action: nil
             )
         case .processing:
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: arguments.strings.processing, label: arguments.strings.processingInfo,
+                title: "Processing", label: "Local",
                 sectionId: self.section, style: .blocks,
                 disclosureStyle: .none, action: nil
             )
         case .chatProfiles:
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: arguments.strings.chatProfiles, label: arguments.strings.chatProfilesInfo,
+                title: "Chat Profiles", label: "Per chat",
                 sectionId: self.section, style: .blocks,
                 disclosureStyle: .none, action: { [weak arguments] in arguments?.updateState() }
             )
         case .performance:
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: arguments.strings.performance, label: arguments.strings.performanceInfo,
+                title: "Performance", label: "On device",
                 sectionId: self.section, style: .blocks,
                 disclosureStyle: .none, action: nil
             )
@@ -253,7 +234,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
             let storageLabel = String(format: "%.1f MB", Double(arguments.state.totalModelBytes) / 1_000_000.0)
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: arguments.strings.storage, label: storageLabel,
+                title: "Storage", label: storageLabel,
                 sectionId: self.section, style: .blocks,
                 disclosureStyle: .none, action: { [weak arguments] in arguments?.updateState() }
             )
@@ -261,60 +242,10 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
     }
 }
 
-// MARK: - Strings
-
-/// Localized strings for the screen. The source of truth is `Localizable.strings`; until the
-/// `Settings.VoiceStudio.*` keys are added to the translation project these fall back to the
-/// developer-facing names, which is the same fallback `AudioEffect.displayName` already uses.
-struct VoiceStudioSettingsStrings {
-    let voiceStudioEnabled: String
-    let mode: String
-    let modeAvailable: String
-    let modeStudio: String
-    let modeQuick: String
-    let modeRealtime: String
-    let voiceProfiles: String
-    let voiceLibrary: String
-    let aiModels: String
-    let audioEffects: String
-    let audioEffectsCount: String
-    let processing: String
-    let processingInfo: String
-    let chatProfiles: String
-    let chatProfilesInfo: String
-    let performance: String
-    let performanceInfo: String
-    let storage: String
-    let noProfiles: String
-
-    static let `default` = VoiceStudioSettingsStrings(
-        voiceStudioEnabled: "Voice Studio",
-        mode: "Mode",
-        modeAvailable: "Studio",
-        modeStudio: "Studio",
-        modeQuick: "Quick",
-        modeRealtime: "Real-Time",
-        voiceProfiles: "Voice Profiles",
-        voiceLibrary: "Voice Library",
-        aiModels: "AI Models",
-        audioEffects: "Audio Effects",
-        audioEffectsCount: "10",
-        processing: "Processing",
-        processingInfo: "Local",
-        chatProfiles: "Chat Profiles",
-        chatProfilesInfo: "Per chat",
-        performance: "Performance",
-        performanceInfo: "On device",
-        storage: "Storage",
-        noProfiles: "No profiles yet"
-    )
-}
-
 // MARK: - Arguments
 
 private final class VoiceStudioSettingsArguments {
     let context: AccountContext
-    let strings: VoiceStudioSettingsStrings
     /// The current screen state. Written when the promise publishes (and by `updateState` before it
     /// publishes), read by `item(...)`, which receives nothing else.
     var state: VoiceStudioSettingsState
@@ -322,15 +253,13 @@ private final class VoiceStudioSettingsArguments {
 
     init(context: AccountContext) {
         self.context = context
-        self.strings = VoiceStudioSettingsStrings.default
         let state = VoiceStudioSettingsState(studio: VoiceStudio.shared)
         self.state = state
         self.statePromise = ValuePromise<VoiceStudioSettingsState>(state, ignoreRepeated: true)
     }
 
     /// Re-read the stores and publish the result. Every action on the screen ends here, so the
-    /// counts and the storage figure the list shows are always the stores' own, and the switch is
-    /// always the flag the recording hook reads.
+    /// counts and the storage figure the list shows are always the stores' own.
     func updateState() {
         let updated = VoiceStudioSettingsState(studio: VoiceStudio.shared)
         guard updated != self.state else { return }
@@ -345,24 +274,22 @@ private final class VoiceStudioSettingsArguments {
 
     /// Set by the factory: push the voice editor. A nil profile creates a new voice.
     var presentEditor: ((VoiceProfile?) -> Void)?
-    /// Set by the factory: push the AI models screen (import, licence, delete).
+    /// Set by the factory: push the AI models screen (import, delete).
     var presentModels: (() -> Void)?
 
-    /// A preset row: make the preset's profile the one processing uses. Tapping a preset either
-    /// reuses the profile that already holds this chain or creates it, and saving it as the global
-    /// default clears the previous one — the store's own single-default rule, not a second copy of
-    /// it here.
-    func selectPreset(_ preset: AudioEffectFactory.Preset) {
-        self.selectChain(preset.spec, name: preset.displayName)
+    /// A preset row: reuse the profile that already holds these settings or create it, and save
+    /// it as the global default — the store's own single-default rule does the rest.
+    func selectPreset(_ preset: VoiceEffectPreset) {
+        self.selectEffect(preset.settings, name: preset.displayName)
     }
 
     func selectNoEffect() {
-        self.selectChain(AudioEffectFactory.ChainSpec(effects: []), name: "No effect")
+        self.selectEffect(.identity, name: "No effect")
     }
 
-    private func selectChain(_ chain: AudioEffectFactory.ChainSpec, name: String) {
+    private func selectEffect(_ effect: VoiceEffectSettings, name: String) {
         let studio = VoiceStudio.shared
-        var profile = studio.profilesList().first(where: { $0.chain == chain }) ?? VoiceProfile(name: name, chain: chain)
+        var profile = studio.profilesList().first(where: { $0.effect == effect }) ?? VoiceProfile(name: name, effect: effect)
         profile.isGlobalDefault = true
         _ = try? studio.profiles.save(profile)
         self.updateState()
@@ -384,9 +311,9 @@ private final class VoiceStudioSettingsArguments {
 // MARK: - Screen
 
 extension VoiceStudio {
-    /// The settings screen the Settings entry opens. A real `ItemListController`, not a stub: the
-    /// list is `presentationData` combined with the state promise, so flipping the master switch
-    /// republishes the state and the row re-renders from the very flag the recording hook reads.
+    /// The settings screen the Settings entry opens. The list is `presentationData` combined with
+    /// the state promise, so flipping the master switch republishes the state and the row
+    /// re-renders from the very flag the recording hook reads.
     public func makeSettingsScreen(context: AccountContext) -> ViewController {
         let arguments = VoiceStudioSettingsArguments(context: context)
 
@@ -432,7 +359,7 @@ extension VoiceStudio {
         entries.append(.mode)
 
         entries.append(.profilesHeader)
-        for preset in AudioEffectFactory.Preset.allCases {
+        for preset in VoiceEffectPreset.allCases {
             entries.append(.preset(preset))
         }
         entries.append(.noEffect)

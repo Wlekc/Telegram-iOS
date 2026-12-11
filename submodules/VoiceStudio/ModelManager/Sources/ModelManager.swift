@@ -1,84 +1,68 @@
 import Foundation
 import SwiftSignalKit
-import CoreML
-import VoiceStudioCoreMLRuntime
 
 public enum ModelManagerError: Error, Equatable {
     case fileNotFound
     case unsupportedFormat
-    /// The model is larger than the configured limit. Checked *before* download where the server
-    /// reports a length, and after where it does not, so a runaway download cannot fill the disk.
+    /// The file is larger than the configured limit.
     case tooLarge(limit: Int64, actual: Int64)
-    case downloadFailed
-    case downloadRejected
-    case compilationFailed
-    case incompatibleModel
-    case noLicenseAccepted
     case storageUnavailable
-    case checksumMismatch
 }
 
-/// What a model claims about itself, read from its metadata and from a sidecar licence file.
+/// One imported model file: a voice-conversion `.onnx` graph, or a retrieval `.index` that
+/// belongs to one. Pure metadata plus a file name inside the models directory — nothing is
+/// loaded into memory by importing, and no session exists until processing asks for one.
 public struct ModelDescriptor: Equatable {
     public enum Format: String, CaseIterable {
-        case compiled = "mlmodelc"
-        case sourceMLModel = "mlmodel"
-        case sourceMLPackage = "mlpackage"
-        case archive = "zip"
+        case onnx = "onnx"
+        case index = "index"
     }
 
     public let identifier: String
     public let displayName: String
     public let format: Format
-    /// Size on disk in bytes. Reported, never guessed.
+    /// Stored file name inside the models directory (identifier + extension).
+    public let fileName: String
+    /// For an `.onnx` descriptor: stored file name of its paired `.index`, if one was attached.
+    public var indexFileName: String?
+    /// Size on disk in bytes, as imported.
     public let byteSize: Int64
-    /// Licence text as the model ships it. Voice Studio does not invent a licence and does not
-    /// grant rights it does not have: it records what the model says and requires the user to
-    /// accept it before the model is usable.
-    public let licenseText: String?
-    public let licenseAccepted: Bool
-    /// SHA-256 of the file as imported, so a re-import of the same bytes recognises itself and a
-    /// corrupted transfer is caught rather than run.
+    /// SHA-256 of the file as imported, so re-importing the same bytes recognises itself.
     public let checksum: String
-    /// Free-text provenance recorded by the user or the model's own metadata.
+    /// Free-text provenance recorded at import (the picker, a download URL, ...).
     public let source: String?
     public let importedAt: Date
 
-    public init(identifier: String, displayName: String, format: Format, byteSize: Int64, licenseText: String?, licenseAccepted: Bool, checksum: String, source: String?, importedAt: Date) {
+    public init(identifier: String, displayName: String, format: Format, fileName: String, indexFileName: String? = nil, byteSize: Int64, checksum: String, source: String?, importedAt: Date) {
         self.identifier = identifier
         self.displayName = displayName
         self.format = format
+        self.fileName = fileName
+        self.indexFileName = indexFileName
         self.byteSize = byteSize
-        self.licenseText = licenseText
-        self.licenseAccepted = licenseAccepted
         self.checksum = checksum
         self.source = source
         self.importedAt = importedAt
     }
 }
 
-/// Imports, stores, validates, and deletes voice-conversion models.
+/// Imports, stores, and deletes ONNX voice models.
 ///
 /// The constraints this type exists to enforce:
 ///
-/// * **No code runs from a model.** Models are read as data, compiled by the system's own
-///   `MLModel.compile`, and executed by `MLModel.prediction`. Nothing here loads a dynamic library,
-///   evaluates a script, or interprets model metadata as anything but metadata.
-/// * **No recording leaves the device.** Downloading a model is the only network operation, it
-///   sends a URL the user chose, and it never includes audio. There is no code path that could
-///   attach a recording to a request.
-/// * **Nothing is executed before the user accepts the licence.** An imported model sits inert
-///   until `acceptLicense` is called; until then it cannot be selected by a profile.
+/// * **Files, not code.** A model is data handed to ONNX Runtime at processing time; importing
+///   copies bytes and records metadata, nothing executes.
+/// * **Nothing leaves the device.** Importing is a local copy from the Files app; there is no
+///   download path in this module at all.
+/// * **Application Support only.** Models are user data, so they live where the system does not
+///   purge them — never in Caches, never behind an entitlement.
 public final class ModelManager: @unchecked Sendable {
     public struct Limits {
-        /// Largest model accepted, in bytes. 512 MB covers the voice-conversion models in common
-        /// use while leaving the device's free space alone; the check is against available space
-        /// as well, so a 400 MB model is refused on a nearly-full phone.
+        /// Largest file accepted, in bytes. A converted RVC graph is tens of megabytes; 512 MB
+        /// is generous headroom that still refuses accidents before copying.
         public var maximumModelBytes: Int64 = 512 * 1024 * 1024
         /// Fraction of free space that must remain after import.
         public var minimumFreeSpaceFraction: Double = 0.15
-        /// Largest download, in bytes.
-        public var maximumDownloadBytes: Int64 = 512 * 1024 * 1024
 
         public init() {}
     }
@@ -86,34 +70,25 @@ public final class ModelManager: @unchecked Sendable {
     private let queue = DispatchQueue(label: "VoiceStudio.ModelManager")
     private let fileManager = FileManager.default
     public let limits: Limits
-    private let runtime: CoreMLRuntime
 
     private let modelsDirectory: URL
     private let indexURL: URL
     private var index: [String: ModelDescriptor] = [:]
-    private var activeDownloads: [String: URLSessionDownloadTask] = [:]
 
-    public init(directory: URL? = nil, limits: Limits = Limits(), runtime: CoreMLRuntime = CoreMLRuntime()) {
+    public init(directory: URL? = nil, limits: Limits = Limits()) {
         self.limits = limits
-        self.runtime = runtime
-
         let base = directory ?? Self.defaultModelsDirectory()
         self.modelsDirectory = base
         self.indexURL = base.appendingPathComponent("index.json")
-
         self.loadIndex()
     }
 
     public static func defaultModelsDirectory() -> URL {
-        let caches = self.fileManagerURLs(.cachesDirectory)
-        return caches.appendingPathComponent("voice-studio/models", isDirectory: true)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return support.appendingPathComponent("voice-studio/models", isDirectory: true)
     }
 
-    private static func fileManagerURLs(_ directory: FileManager.SearchPathDirectory) -> URL {
-        return FileManager.default.urls(for: directory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
-    }
-
-    // MARK: - Index
+    // MARK: - Index persistence
 
     private func loadIndex() {
         guard let data = try? Data(contentsOf: self.indexURL),
@@ -144,9 +119,9 @@ public final class ModelManager: @unchecked Sendable {
             "identifier": descriptor.identifier,
             "displayName": descriptor.displayName,
             "format": descriptor.format.rawValue,
+            "fileName": descriptor.fileName,
+            "indexFileName": descriptor.indexFileName ?? "",
             "byteSize": descriptor.byteSize,
-            "licenseText": descriptor.licenseText ?? "",
-            "licenseAccepted": descriptor.licenseAccepted,
             "checksum": descriptor.checksum,
             "source": descriptor.source ?? "",
             "importedAt": descriptor.importedAt.timeIntervalSince1970,
@@ -158,21 +133,21 @@ public final class ModelManager: @unchecked Sendable {
               let displayName = json["displayName"] as? String,
               let formatRaw = json["format"] as? String,
               let format = ModelDescriptor.Format(rawValue: formatRaw),
+              let fileName = json["fileName"] as? String,
               let byteSize = json["byteSize"] as? Int64,
               let checksum = json["checksum"] as? String else {
             return nil
         }
-        let licenseText = (json["licenseText"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let indexFileName = (json["indexFileName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let source = (json["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let accepted = (json["licenseAccepted"] as? Bool) ?? false
         let importedAt = (json["importedAt"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? Date()
         return ModelDescriptor(
             identifier: identifier,
             displayName: displayName,
             format: format,
+            fileName: fileName,
+            indexFileName: indexFileName,
             byteSize: byteSize,
-            licenseText: licenseText,
-            licenseAccepted: accepted,
             checksum: checksum,
             source: source,
             importedAt: importedAt
@@ -191,26 +166,41 @@ public final class ModelManager: @unchecked Sendable {
         return self.queue.sync { self.index[identifier] }
     }
 
-    /// Models the user is allowed to select: imported *and* licence-accepted.
+    /// Models a profile can select: imported `.onnx` graphs. An `.index` on its own is not a
+    /// model anyone can pick; it only matters attached to one.
     public func usableModels() -> [ModelDescriptor] {
-        return self.models().filter { $0.licenseAccepted }
+        return self.models().filter { $0.format == .onnx }
     }
 
     public func modelsDirectoryPath() -> String {
         return self.modelsDirectory.path
     }
 
+    /// URL of the stored file for a descriptor, or nil if it is not stored there.
+    public func storedURL(for identifier: String) -> URL? {
+        guard let descriptor = self.model(identifier: identifier) else { return nil }
+        return self.modelsDirectory.appendingPathComponent(descriptor.fileName)
+    }
+
+    /// URL of the `.index` paired with a model, if one is attached and present.
+    public func indexStoredURL(for identifier: String) -> URL? {
+        guard let descriptor = self.model(identifier: identifier), let fileName = descriptor.indexFileName else { return nil }
+        let url = self.modelsDirectory.appendingPathComponent(fileName)
+        return self.fileManager.fileExists(atPath: url.path) ? url : nil
+    }
+
     public func totalBytes() -> Int64 {
         return self.queue.sync { self.index.values.reduce(0) { $0 + $1.byteSize } }
     }
 
-    // MARK: - Import from Files
+    // MARK: - Import
 
-    /// Import a model file the user picked in the Files app.
+    /// Import one model file the user picked.
     ///
-    /// The source is copied, never moved: the user's file stays where they put it, and Voice Studio
-    /// works from its own copy so a later deletion inside Files cannot corrupt an active model.
-    public func importModel(from sourceURL: URL, displayName: String? = nil, licenseText: String? = nil, source: String? = nil) -> Signal<ModelDescriptor, ModelManagerError> {
+    /// The source is copied, never moved: the user's file stays where they put it, and Voice
+    /// Studio works from its own copy so a later deletion in Files cannot corrupt an active
+    /// model. Importing the same bytes again returns the existing descriptor.
+    public func importModel(from sourceURL: URL, displayName: String? = nil, source: String? = nil) -> Signal<ModelDescriptor, ModelManagerError> {
         return Signal { [weak self] observer in
             guard let self = self else {
                 observer.putError(.fileNotFound)
@@ -238,7 +228,6 @@ public final class ModelManager: @unchecked Sendable {
                 return EmptyDisposable
             }
 
-            // Refuse before copying if the copy would leave the device without breathing room.
             guard self.hasRoom(for: fileSize) else {
                 observer.putError(.storageUnavailable)
                 observer.putCompletion()
@@ -255,20 +244,21 @@ public final class ModelManager: @unchecked Sendable {
             do {
                 checksum = try self.sha256(of: sourceURL)
             } catch {
-                observer.putError(.downloadFailed)
+                observer.putError(.fileNotFound)
                 observer.putCompletion()
                 return EmptyDisposable
             }
 
             // Same bytes already imported: return the existing entry rather than duplicating it.
-            if let existing = self.queue.sync(execute: { self.index.values.first(where: { $0.checksum == checksum }) }) {
+            if let existing = self.queue.sync(execute: { self.index.values.first(where: { $0.checksum == checksum && $0.format == format }) }) {
                 observer.putNext(existing)
                 observer.putCompletion()
                 return EmptyDisposable
             }
 
             let identifier = UUID().uuidString.lowercased()
-            let destination = self.modelsDirectory.appendingPathComponent(identifier)
+            let fileName = "\(identifier).\(format.rawValue)"
+            let destination = self.modelsDirectory.appendingPathComponent(fileName)
 
             do {
                 try fileManager.createDirectory(at: self.modelsDirectory, withIntermediateDirectories: true)
@@ -283,9 +273,8 @@ public final class ModelManager: @unchecked Sendable {
                 identifier: identifier,
                 displayName: displayName ?? sourceURL.deletingPathExtension().lastPathComponent,
                 format: format,
+                fileName: fileName,
                 byteSize: fileSize,
-                licenseText: licenseText ?? Self.readLicense(near: sourceURL),
-                licenseAccepted: false,
                 checksum: checksum,
                 source: source,
                 importedAt: Date()
@@ -302,276 +291,21 @@ public final class ModelManager: @unchecked Sendable {
         }
     }
 
-    // MARK: - Download
-
-    /// Download a model from a URL the user supplies.
-    ///
-    /// This is the only network operation in Voice Studio, and it carries nothing but the URL
-    /// itself. It is a plain HTTPS GET for a file: no audio, no identifiers, no telemetry. A model
-    /// that arrives is treated exactly like one imported from Files — same validation, same
-    /// licence gate, same refusal to run before acceptance.
-    public func downloadModel(from url: URL, displayName: String? = nil, licenseText: String? = nil, progress: ((Float) -> Void)? = nil) -> Signal<ModelDescriptor, ModelManagerError> {
-        return Signal { [weak self] observer in
-            guard let self = self else {
-                observer.putError(.fileNotFound)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            guard url.scheme?.lowercased() == "https" else {
-                // Plain http would put the request in the clear; a model download is not worth
-                // weakening that for.
-                observer.putError(.downloadRejected)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            let identifier = UUID().uuidString.lowercased()
-            let destination = self.modelsDirectory.appendingPathComponent(identifier)
-            let temporary = self.modelsDirectory.appendingPathComponent(identifier + ".part")
-
-            do {
-                try self.fileManager.createDirectory(at: self.modelsDirectory, withIntermediateDirectories: true)
-            } catch {
-                observer.putError(.storageUnavailable)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            var request = URLRequest(url: url)
-            request.timeoutInterval = 60
-
-            let task = URLSession.shared.downloadTask(with: request) { [weak self] tempURL, response, error in
-                guard let self = self else {
-                    observer.putError(.downloadFailed)
-                    observer.putCompletion()
-                    return
-                }
-                defer {
-                    _ = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
-                }
-
-                if error != nil {
-                    try? self.fileManager.removeItem(at: temporary)
-                    observer.putError(.downloadFailed)
-                    observer.putCompletion()
-                    return
-                }
-
-                if let http = response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-                    try? self.fileManager.removeItem(at: temporary)
-                    observer.putError(.downloadRejected)
-                    observer.putCompletion()
-                    return
-                }
-
-                guard let tempURL = tempURL else {
-                    observer.putError(.downloadFailed)
-                    observer.putCompletion()
-                    return
-                }
-
-                let size = ((try? self.fileManager.attributesOfItem(atPath: tempURL.path)[.size] as? Int64) ?? nil) ?? 0
-                guard size <= self.limits.maximumDownloadBytes else {
-                    try? self.fileManager.removeItem(at: tempURL)
-                    observer.putError(.tooLarge(limit: self.limits.maximumDownloadBytes, actual: size))
-                    observer.putCompletion()
-                    return
-                }
-
-                guard self.hasRoom(for: size) else {
-                    try? self.fileManager.removeItem(at: tempURL)
-                    observer.putError(.storageUnavailable)
-                    observer.putCompletion()
-                    return
-                }
-
-                try? self.fileManager.removeItem(at: temporary)
-                do {
-                    try self.fileManager.moveItem(at: tempURL, to: temporary)
-                } catch {
-                    observer.putError(.storageUnavailable)
-                    observer.putCompletion()
-                    return
-                }
-
-                guard let format = Self.format(of: temporary) else {
-                    try? self.fileManager.removeItem(at: temporary)
-                    observer.putError(.unsupportedFormat)
-                    observer.putCompletion()
-                    return
-                }
-
-                let checksum: String
-                do {
-                    checksum = try self.sha256(of: temporary)
-                } catch {
-                    try? self.fileManager.removeItem(at: temporary)
-                    observer.putError(.checksumMismatch)
-                    observer.putCompletion()
-                    return
-                }
-
-                if let existing = self.queue.sync(execute: { self.index.values.first(where: { $0.checksum == checksum }) }) {
-                    try? self.fileManager.removeItem(at: temporary)
-                    observer.putNext(existing)
-                    observer.putCompletion()
-                    return
-                }
-
-                do {
-                    try self.fileManager.moveItem(at: temporary, to: destination)
-                } catch {
-                    observer.putError(.storageUnavailable)
-                    observer.putCompletion()
-                    return
-                }
-
-                let descriptor = ModelDescriptor(
-                    identifier: identifier,
-                    displayName: displayName ?? url.deletingPathExtension().lastPathComponent,
-                    format: format,
-                    byteSize: size,
-                    licenseText: licenseText ?? Self.readLicense(near: destination),
-                    licenseAccepted: false,
-                    checksum: checksum,
-                    source: url.absoluteString,
-                    importedAt: Date()
-                )
-
-                self.queue.sync {
-                    self.index[identifier] = descriptor
-                    self.saveIndex()
-                }
-
-                progress?(1.0)
-                observer.putNext(descriptor)
-                observer.putCompletion()
-            }
-
-            self.queue.sync { self.activeDownloads[identifier] = task }
-            task.resume()
-
-            return ActionDisposable { [weak self] in
-                task.cancel()
-                _ = self?.queue.sync { self?.activeDownloads.removeValue(forKey: identifier) }
-                try? self?.fileManager.removeItem(at: temporary)
-            }
-        }
-    }
-
-    public func cancelDownload(identifier: String) {
-        let task = self.queue.sync { self.activeDownloads.removeValue(forKey: identifier) }
-        task?.cancel()
-    }
-
-    // MARK: - Licence
-
-    /// Record the user's acceptance of a model's licence. Until this is called the model cannot be
-    /// selected, which is the gate that keeps an unreviewed third-party model inert.
-    public func acceptLicense(identifier: String, accepted: Bool = true) -> ModelDescriptor? {
+    /// Attach an imported `.index` descriptor to a model: the index file stays in place, the
+    /// standalone index entry goes away, and the model now references it. Returns the updated
+    /// model descriptor, or nil if either side is missing or of the wrong kind.
+    @discardableResult
+    public func attachIndex(modelIdentifier: String, indexIdentifier: String) -> ModelDescriptor? {
         return self.queue.sync {
-            guard var descriptor = self.index[identifier] else { return nil }
-            descriptor = ModelDescriptor(
-                identifier: descriptor.identifier,
-                displayName: descriptor.displayName,
-                format: descriptor.format,
-                byteSize: descriptor.byteSize,
-                licenseText: descriptor.licenseText,
-                licenseAccepted: accepted,
-                checksum: descriptor.checksum,
-                source: descriptor.source,
-                importedAt: descriptor.importedAt
-            )
-            self.index[identifier] = descriptor
-            self.saveIndex()
-            return descriptor
-        }
-    }
-
-    // MARK: - Loading
-
-    /// Load a model into the runtime, compiling it first if it was imported as source.
-    ///
-    /// A model whose licence has not been accepted is refused here as well as in `usableModels`,
-    /// because this is the method a profile reaches for at processing time and the licence check
-    /// must not depend on the UI having filtered the list.
-    ///
-    /// Synchronous half: the recording hook runs on one call and cannot await a Signal, so it
-    /// needs the model now or nothing at all. Loading is only expensive the first time — the
-    /// runtime caches compiled models — so a blocking load per recording is acceptable, and the
-    /// caller treats "not ready" exactly like "no model configured": it sends the DSP chain
-    /// without conversion instead of failing.
-    public func loadModelNow(identifier: String, computePreference: CoreMLRuntime.ComputePreference = .automatic) -> CoreMLRuntime.LoadedModel? {
-        guard let descriptor = self.queue.sync(execute: { self.index[identifier] }), descriptor.licenseAccepted else {
-            return nil
-        }
-        let storedURL = self.modelsDirectory.appendingPathComponent(identifier)
-        guard self.fileManager.fileExists(atPath: storedURL.path) else {
-            return nil
-        }
-        let executableURL: URL
-        switch descriptor.format {
-        case .compiled:
-            executableURL = storedURL
-        case .sourceMLModel, .sourceMLPackage, .archive:
-            guard let compiled = try? self.runtime.compileModel(at: storedURL, to: self.modelsDirectory.appendingPathComponent("compiled")) else {
+            guard var model = self.index[modelIdentifier], model.format == .onnx,
+                  let indexDescriptor = self.index[indexIdentifier], indexDescriptor.format == .index else {
                 return nil
             }
-            executableURL = compiled
-        }
-        return try? self.runtime.loadModel(identifier: identifier, at: executableURL, computePreference: computePreference)
-    }
-
-    public func loadModel(identifier: String, computePreference: CoreMLRuntime.ComputePreference = .automatic) -> Signal<CoreMLRuntime.LoadedModel, ModelManagerError> {
-        return Signal { [weak self] observer in
-            guard let self = self else {
-                observer.putError(.fileNotFound)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            guard let descriptor = self.queue.sync(execute: { self.index[identifier] }) else {
-                observer.putError(.fileNotFound)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            guard descriptor.licenseAccepted else {
-                observer.putError(.noLicenseAccepted)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            let storedURL = self.modelsDirectory.appendingPathComponent(identifier)
-            guard self.fileManager.fileExists(atPath: storedURL.path) else {
-                observer.putError(.fileNotFound)
-                observer.putCompletion()
-                return EmptyDisposable
-            }
-
-            let executableURL: URL
-            switch descriptor.format {
-            case .compiled:
-                executableURL = storedURL
-            case .sourceMLModel, .sourceMLPackage, .archive:
-                do {
-                    executableURL = try self.runtime.compileModel(at: storedURL, to: self.modelsDirectory.appendingPathComponent("compiled"))
-                } catch {
-                    observer.putError(.compilationFailed)
-                    observer.putCompletion()
-                    return EmptyDisposable
-                }
-            }
-
-            do {
-                let loaded = try self.runtime.loadModel(identifier: identifier, at: executableURL, computePreference: computePreference)
-                observer.putNext(loaded)
-            } catch {
-                observer.putError(.incompatibleModel)
-            }
-            observer.putCompletion()
-            return EmptyDisposable
+            model.indexFileName = indexDescriptor.fileName
+            self.index[modelIdentifier] = model
+            self.index.removeValue(forKey: indexIdentifier)
+            self.saveIndex()
+            return model
         }
     }
 
@@ -585,17 +319,28 @@ public final class ModelManager: @unchecked Sendable {
                 return EmptyDisposable
             }
 
-            self.cancelDownload(identifier: identifier)
-            self.runtime.unloadModel(identifier: identifier)
-
-            let url = self.modelsDirectory.appendingPathComponent(identifier)
-            let compiled = self.modelsDirectory.appendingPathComponent("compiled").appendingPathComponent(url.lastPathComponent + "c")
-            try? self.fileManager.removeItem(at: url)
-            try? self.fileManager.removeItem(at: compiled)
-
+            var removedFiles: [String] = []
             self.queue.sync {
+                if let descriptor = self.index[identifier] {
+                    removedFiles.append(descriptor.fileName)
+                    if let indexFileName = descriptor.indexFileName {
+                        removedFiles.append(indexFileName)
+                    }
+                }
+                // Deleting an `.index` that a model references un-pairs it instead of leaving a
+                // dangling reference behind.
+                for (modelId, descriptor) in self.index where descriptor.indexFileName != nil {
+                    if let deleted = self.index[identifier], descriptor.indexFileName == deleted.fileName {
+                        var updated = descriptor
+                        updated.indexFileName = nil
+                        self.index[modelId] = updated
+                    }
+                }
                 self.index.removeValue(forKey: identifier)
                 self.saveIndex()
+            }
+            for fileName in removedFiles {
+                try? self.fileManager.removeItem(at: self.modelsDirectory.appendingPathComponent(fileName))
             }
 
             observer.putNext(true)
@@ -604,19 +349,16 @@ public final class ModelManager: @unchecked Sendable {
         }
     }
 
-    /// Remove everything: models, compiled derivatives, and the index.
+    /// Remove everything: model files, paired indexes, and the index.
     public func deleteAll() {
+        let fileNames = self.queue.sync { return [String](self.index.values.map { $0.fileName } + self.index.values.compactMap { $0.indexFileName }) }
+        for fileName in fileNames {
+            try? self.fileManager.removeItem(at: self.modelsDirectory.appendingPathComponent(fileName))
+        }
         self.queue.sync {
-            for identifier in Array(self.index.keys) {
-                self.runtime.unloadModel(identifier: identifier)
-                let url = self.modelsDirectory.appendingPathComponent(identifier)
-                try? self.fileManager.removeItem(at: url)
-            }
             self.index.removeAll()
             self.saveIndex()
         }
-        let compiled = self.modelsDirectory.appendingPathComponent("compiled")
-        try? self.fileManager.removeItem(at: compiled)
     }
 
     // MARK: - Validation
@@ -634,10 +376,8 @@ public final class ModelManager: @unchecked Sendable {
 
     static func format(of url: URL) -> ModelDescriptor.Format? {
         switch url.pathExtension.lowercased() {
-        case "mlmodelc": return .compiled
-        case "mlmodel": return .sourceMLModel
-        case "mlpackage": return .sourceMLPackage
-        case "zip": return .archive
+        case "onnx": return .onnx
+        case "index": return .index
         default: return nil
         }
     }
@@ -665,20 +405,6 @@ public final class ModelManager: @unchecked Sendable {
             context.finalize(digest: base.assumingMemoryBound(to: UInt8.self))
         }
         return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    /// Look for a `LICENSE`/`README` beside the imported file, which is where model authors
-    /// normally put it. Absent is a legitimate state: the model then has no licence text, and the
-    /// user's acceptance records that they were told so.
-    private static func readLicense(near url: URL) -> String? {
-        let directory = url.deletingLastPathComponent()
-        for name in ["LICENSE", "LICENSE.txt", "LICENSE.md", "LICENCE", "COPYING", "README.md", "README.txt"] {
-            let candidate = directory.appendingPathComponent(name)
-            if let data = try? Data(contentsOf: candidate), let text = String(data: data, encoding: .utf8), !text.isEmpty {
-                return String(text.prefix(8000))
-            }
-        }
-        return nil
     }
 }
 

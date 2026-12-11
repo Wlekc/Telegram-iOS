@@ -24,11 +24,9 @@ swift_library(
         "//submodules/Display",
         "//submodules/VoiceStudio/AudioEngine:AudioEngine",
         "//submodules/VoiceStudio/AudioIO:AudioIO",
-        "//submodules/VoiceStudio/CoreMLRuntime:CoreMLRuntime",
         "//submodules/VoiceStudio/ModelManager:ModelManager",
         "//submodules/VoiceStudio/VoiceProfiles:VoiceProfiles",
         "//submodules/VoiceStudio/Processing:Processing",
-        "//third-party/ZipArchive:ZipArchive",
     ],
     visibility = [
         "//visibility:public",

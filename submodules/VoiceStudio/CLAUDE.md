@@ -1,8 +1,9 @@
 # VoiceStudio — agent notes
 
-Voice Studio processes a recorded voice message on the device before it is sent: effects, noise
-reduction, gain, and optionally a Core ML voice-conversion model. Nothing leaves the iPhone, and
-there is no cloud inference anywhere in it.
+Voice Studio processes a recorded voice message on the device before it is sent: a simple
+pitch/formant/volume effect and, when imported, an ONNX voice-conversion model. Nothing leaves
+the iPhone, and there is no cloud inference anywhere in it. Core ML is deliberately not used:
+models arrive as `.onnx` (plus an optional retrieval `.index`) and run through ONNX Runtime.
 
 ## The architecture decision, and why it is not a DYLIB
 
@@ -23,10 +24,9 @@ framework dropped into the IPA:
 ```
 submodules/VoiceStudio/AudioEngine          pure DSP, no Telegram deps
 submodules/VoiceStudio/AudioIO              Opus/Ogg in and out (uses the recorder's own OpusBinding)
-submodules/VoiceStudio/CoreMLRuntime        Core ML load + inference
-submodules/VoiceStudio/ModelManager         import / download / licence / delete / cache
-submodules/VoiceStudio/VoiceProfiles        profiles, per-chat binding, resolution
-submodules/VoiceStudio/Processing           the pipeline: decode → model → chain → encode
+submodules/VoiceStudio/ModelManager         import / delete for .onnx + .index in Application Support
+submodules/VoiceStudio/VoiceProfiles        profiles (pitch/formant/volume), per-chat binding, resolution
+submodules/VoiceStudio/Processing           the pipeline: decode → effect/model → encode (never fails)
 submodules/VoiceStudio/TelegramIntegration  the coordinator + the settings screen
 ```
 
@@ -49,7 +49,7 @@ loses a user's recording.
 `ChatControllerMediaRecording.dismissMediaRecorder`, in the `.preview` and `.send` branches, calls
 `processVoiceRecording` before the bytes are stored in the MediaBox. That is the point where the
 original is still in hand and the `duration` / `waveform` metadata that goes with it is recomputed
-from the processed file when processing changed it (silence removal, speed).
+from the processed file when processing changed it.
 
 The settings row is `PeerInfoSettingsSection.voiceStudio`: one case in `PeerInfoScreen.swift`, one
 row in `PeerInfoSettingsItems.swift` (section `.advanced`, id `7`), one `case` in
@@ -58,16 +58,16 @@ row in `PeerInfoSettingsItems.swift` (section `.advanced`, id `7`), one `case` i
 
 ## What is deliberately not implemented
 
-- **REAL-TIME mode.** `AudioEngine.canRun(mode: .realtime, ...)` returns `false` unless every
-  effect in the chain reports realtime support and any model does too — and no model does
-  (`VoiceConversionAdapter.supportsRealtime` is `false`). The settings screen therefore does not
-  offer it. Per the spec it must not be presented as working until it is.
+- **REAL-TIME mode.** Processing is offline only, performed on the finished recording before
+  it is sent. The settings screen therefore does not offer a realtime mode. Per the spec it must
+  not be presented as working until it is.
 - **The "send the original instead" toggle in the recording preview.** The processed recording is
   what the preview and the send use; the original bytes are kept by the processor but there is no
   UI yet to swap to them after the fact.
-- **PTH / RVC models.** Those are PyTorch weights, not Core ML, and Core ML cannot execute them. A
-  model in that format needs a separate conversion step before it can be imported; the manager
-  rejects it as an unsupported format rather than pretending otherwise.
+- **PTH / RVC weights.** Those are PyTorch weights and ONNX Runtime cannot execute them. A model
+  in that format needs the conversion in `scripts/convert_rvc.py` (run by the user on their own
+  machine) before it can be imported; the manager rejects other formats as unsupported rather
+  than pretending otherwise.
 
 ## Testing
 
@@ -78,6 +78,6 @@ are all host tests (`swift_test`), which run on the CI macOS runner without a de
 ./build-input/bazel-9.2.0-darwin-arm64 test //submodules/VoiceStudio/Processing:ProcessingTests
 ```
 
-The `AudioEngineDSPTests` pin the filter maths and the compressor curve; `ProcessingTests` pins the
-fallback contract. There is no device-only behaviour in the module — the Core ML path is exercised
-through the protocol seam, so the tests do not need a Neural Engine.
+The `AudioEngineDSPTests` pin pitch (semitones, duration-preserving), formant and volume on short
+synthetic tones; `ProcessingTests` pins the fallback contract. Inference equivalence against
+PyTorch is not tested here — that check belongs to the device pass with a real converted model.

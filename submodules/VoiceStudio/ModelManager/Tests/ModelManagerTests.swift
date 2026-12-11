@@ -2,15 +2,20 @@ import XCTest
 import SwiftSignalKit
 @testable import VoiceStudioModelManager
 
-/// Pins the model-import contract that has no UI: the SHA-256 used to deduplicate and to detect a
-/// corrupted transfer, the size and free-space gates, and the rule that a model is inert until its
-/// licence is accepted.
+/// Pins the model-import contract: the SHA-256 used to deduplicate, the size and format gates,
+/// storage under an injected directory, and `.index` pairing. All pure logic, no device.
 final class ModelManagerTests: XCTestCase {
 
     private func manager() -> ModelManager {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("voice-studio-models-\(UUID().uuidString.lowercased())")
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return ModelManager(directory: directory, limits: ModelManager.Limits())
+    }
+
+    private func tempFile(_ extensionName: String, contents: Data) -> URL {
+        let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).\(extensionName)")
+        FileManager.default.createFile(atPath: url.path, contents: contents)
+        return url
     }
 
     private func sha256(_ text: String) -> String {
@@ -50,8 +55,7 @@ final class ModelManagerTests: XCTestCase {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("voice-studio-oversize-\(UUID().uuidString.lowercased())")
         let manager = ModelManager(directory: directory, limits: limits)
 
-        let large = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("large-\(UUID().uuidString.lowercased()).mlmodelc")
-        FileManager.default.createFile(atPath: large.path, contents: Data(repeating: 0, count: 2048))
+        let large = self.tempFile("onnx", contents: Data(repeating: 0, count: 2048))
         var error: ModelManagerError?
         var received: ModelDescriptor?
         _ = manager.importModel(from: large).start(next: { model in
@@ -65,10 +69,25 @@ final class ModelManagerTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    func testImportedModelIsInertUntilLicenceAccepted() {
+    func testImportRefusesUnsupportedFormat() {
         let manager = self.manager()
-        let source = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).mlmodelc")
-        _ = FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
+        for ext in ["pth", "pt", "mlmodelc", "zip"] {
+            let source = self.tempFile(ext, contents: Data(repeating: 1, count: 64))
+            var error: ModelManagerError?
+            _ = manager.importModel(from: source).start(next: { _ in
+                XCTFail("a .\(ext) file must not be imported")
+            }, error: { err in
+                error = err
+            })
+            XCTAssertEqual(error, .unsupportedFormat, ".\(ext) must be refused")
+            try? FileManager.default.removeItem(at: source)
+        }
+        XCTAssertTrue(manager.models().isEmpty)
+    }
+
+    func testImportedOnnxIsImmediatelyUsableAndStored() {
+        let manager = self.manager()
+        let source = self.tempFile("onnx", contents: Data("fake-onnx-graph".utf8))
 
         var imported: ModelDescriptor?
         _ = manager.importModel(from: source).start(next: { model in
@@ -79,31 +98,53 @@ final class ModelManagerTests: XCTestCase {
             return
         }
 
-        XCTAssertFalse(model.licenseAccepted, "a fresh import is not accepted")
-        XCTAssertTrue(manager.usableModels().isEmpty, "an unaccepted model must not be usable")
-        XCTAssertFalse(manager.models().isEmpty, "but it must still be visible, to be accepted or deleted")
+        XCTAssertEqual(model.format, .onnx)
+        XCTAssertTrue(manager.usableModels().contains { $0.identifier == model.identifier })
+        let stored = manager.storedURL(for: model.identifier)
+        XCTAssertNotNil(stored)
+        XCTAssertEqual(try? Data(contentsOf: stored!), Data("fake-onnx-graph".utf8), "the stored copy must be the picked bytes")
+        // The user's original stays where it was: import copies, never moves.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: source.path))
     }
 
-    func testAcceptingLicenceMakesModelUsable() {
+    func testDuplicateImportReturnsExistingDescriptor() {
         let manager = self.manager()
-        let source = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).mlmodelc")
-        _ = FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
+        let source = self.tempFile("onnx", contents: Data("same-bytes".utf8))
+        let again = self.tempFile("onnx", contents: Data("same-bytes".utf8))
 
-        var imported: ModelDescriptor?
-        _ = manager.importModel(from: source).start(next: { model in
-            imported = model
-        })
-        guard let model = imported else { XCTFail("import must succeed"); return }
-
-        _ = manager.acceptLicense(identifier: model.identifier)
-        XCTAssertTrue(manager.usableModels().contains { $0.identifier == model.identifier },
-                     "an accepted model must be usable")
+        var first: ModelDescriptor?
+        var second: ModelDescriptor?
+        _ = manager.importModel(from: source).start(next: { first = $0 })
+        _ = manager.importModel(from: again).start(next: { second = $0 })
+        XCTAssertEqual(first?.identifier, second?.identifier, "identical bytes must not duplicate")
+        XCTAssertEqual(manager.models().count, 1)
     }
 
-    func testDeleteRemovesFromIndex() {
+    func testIndexAttachesToModel() {
         let manager = self.manager()
-        let source = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("test-\(UUID().uuidString.lowercased()).mlmodelc")
-        _ = FileManager.default.createFile(atPath: source.path, contents: Data(repeating: 0, count: 100))
+        let modelSource = self.tempFile("onnx", contents: Data("graph".utf8))
+        let indexSource = self.tempFile("index", contents: Data("index-bytes".utf8))
+
+        var model: ModelDescriptor?
+        var index: ModelDescriptor?
+        _ = manager.importModel(from: modelSource).start(next: { model = $0 })
+        _ = manager.importModel(from: indexSource).start(next: { index = $0 })
+        guard let model = model, let index = index else {
+            XCTFail("both imports must succeed")
+            return
+        }
+        XCTAssertEqual(index.format, .index)
+        XCTAssertFalse(manager.usableModels().contains { $0.identifier == index.identifier }, "a bare index is not a usable model")
+
+        let attached = manager.attachIndex(modelIdentifier: model.identifier, indexIdentifier: index.identifier)
+        XCTAssertEqual(attached?.indexFileName, index.fileName)
+        XCTAssertNotNil(manager.indexStoredURL(for: model.identifier))
+        XCTAssertNil(manager.model(identifier: index.identifier), "the standalone index entry is consumed by attaching")
+    }
+
+    func testDeleteRemovesFilesAndIndexEntry() {
+        let manager = self.manager()
+        let source = self.tempFile("onnx", contents: Data(repeating: 7, count: 100))
 
         var imported: ModelDescriptor?
         _ = manager.importModel(from: source).start(next: { model in
@@ -111,6 +152,8 @@ final class ModelManagerTests: XCTestCase {
         })
         guard let model = imported else { XCTFail("import must succeed"); return }
         XCTAssertEqual(manager.models().count, 1)
+        let stored = manager.storedURL(for: model.identifier)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: stored!.path))
 
         var deleted = false
         _ = manager.deleteModel(identifier: model.identifier).start(next: { value in
@@ -118,5 +161,6 @@ final class ModelManagerTests: XCTestCase {
         })
         XCTAssertTrue(deleted)
         XCTAssertTrue(manager.models().isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stored!.path), "the stored file must be removed")
     }
 }

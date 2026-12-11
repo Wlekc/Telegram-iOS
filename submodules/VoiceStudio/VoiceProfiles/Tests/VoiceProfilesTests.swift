@@ -15,7 +15,7 @@ final class VoiceProfilesTests: XCTestCase {
     func testEmptyNameIsRejected() {
         let store = self.store()
         do {
-            _ = try store.save(VoiceProfile(name: "   ", chain: AudioEffectFactory.Preset.natural.spec))
+            _ = try store.save(VoiceProfile(name: "   ", effect: VoiceEffectPreset.natural.settings))
             XCTFail("an empty name must be rejected")
         } catch {
             XCTAssertEqual(error as? VoiceProfileError, .invalidName)
@@ -24,8 +24,8 @@ final class VoiceProfilesTests: XCTestCase {
 
     func testOnlyOneGlobalDefaultAtATime() throws {
         let store = self.store()
-        let first = try store.save(VoiceProfile(name: "first", chain: AudioEffectFactory.Preset.natural.spec, isGlobalDefault: true))
-        let second = try store.save(VoiceProfile(name: "second", chain: AudioEffectFactory.Preset.podcast.spec, isGlobalDefault: true))
+        let first = try store.save(VoiceProfile(name: "first", effect: VoiceEffectPreset.natural.settings, isGlobalDefault: true))
+        let second = try store.save(VoiceProfile(name: "second", effect: VoiceEffectPreset.podcast.settings, isGlobalDefault: true))
 
         let defaults = store.all().filter { $0.isGlobalDefault }
         XCTAssertEqual(defaults.count, 1, "there must be exactly one global default")
@@ -35,15 +35,15 @@ final class VoiceProfilesTests: XCTestCase {
 
     func testResolutionFallsThroughToDefault() {
         let store = self.store()
-        let default_ = try! store.save(VoiceProfile(name: "default", chain: AudioEffectFactory.Preset.natural.spec, isGlobalDefault: true))
+        let default_ = try! store.save(VoiceProfile(name: "default", effect: VoiceEffectPreset.natural.settings, isGlobalDefault: true))
         let resolved = store.resolve(forChat: "peer-123")
         XCTAssertEqual(resolved?.id, default_.id, "a chat with no binding must fall through to the default")
     }
 
     func testBoundProfileOverridesDefault() {
         let store = self.store()
-        let default_ = try! store.save(VoiceProfile(name: "default", chain: AudioEffectFactory.Preset.natural.spec, isGlobalDefault: true))
-        let bound = try! store.save(VoiceProfile(name: "bound", chain: AudioEffectFactory.Preset.radio.spec))
+        let default_ = try! store.save(VoiceProfile(name: "default", effect: VoiceEffectPreset.natural.settings, isGlobalDefault: true))
+        let bound = try! store.save(VoiceProfile(name: "bound", effect: VoiceEffectPreset.radio.settings))
         _ = default_
 
         store.bind(profileId: bound.id, toChat: "peer-9")
@@ -53,7 +53,7 @@ final class VoiceProfilesTests: XCTestCase {
 
     func testDeletingProfileUnbindsItsChats() {
         let store = self.store()
-        let profile = try! store.save(VoiceProfile(name: "to-delete", chain: AudioEffectFactory.Preset.natural.spec))
+        let profile = try! store.save(VoiceProfile(name: "to-delete", effect: VoiceEffectPreset.natural.settings))
         store.bind(profileId: profile.id, toChat: "peer-9")
         XCTAssertEqual(store.boundProfileId(forChat: "peer-9"), profile.id)
 
@@ -77,7 +77,7 @@ final class VoiceProfilesTests: XCTestCase {
         let store = VoiceProfileStore(directory: directory)
         let profile = try store.save(VoiceProfile(
             name: "reloaded",
-            chain: AudioEffectFactory.Preset.radio.spec,
+            effect: VoiceEffectPreset.radio.settings,
             modelIdentifier: "model-x",
             mode: .quick,
             isGlobalDefault: true

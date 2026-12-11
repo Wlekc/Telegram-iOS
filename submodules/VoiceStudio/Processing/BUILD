@@ -10,14 +10,12 @@ swift_library(
         "-warnings-as-errors",
     ],
     linkopts = [
-        "-framework", "CoreML",
         "-framework", "Accelerate",
         "-framework", "Foundation",
     ],
     deps = [
         "//submodules/VoiceStudio/AudioEngine:AudioEngine",
         "//submodules/VoiceStudio/AudioIO:AudioIO",
-        "//submodules/VoiceStudio/CoreMLRuntime:CoreMLRuntime",
         "//submodules/VoiceStudio/VoiceProfiles:VoiceProfiles",
     ],
     visibility = [
