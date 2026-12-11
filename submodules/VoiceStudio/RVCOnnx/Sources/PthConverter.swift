@@ -601,9 +601,9 @@ public enum PthConverter {
             guard source.count == entry.numel else {
                 throw PthConversionError.message("Tensor \(key) has \(source.count) values but the template expects \(entry.numel).")
             }
-            try handle.seek(toFileOffset: UInt64(entry.offset))
+            handle.seek(toFileOffset: UInt64(entry.offset))
             let bytes = source.withUnsafeBytes { Data($0) }
-            handle.write(contentsOf: bytes)
+            try handle.write(contentsOf: bytes)
             written.insert(key)
         }
 
