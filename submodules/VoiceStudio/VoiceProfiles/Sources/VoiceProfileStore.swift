@@ -76,12 +76,47 @@ public final class VoiceProfileStore: @unchecked Sendable {
         self.directory = base
         self.profilesURL = base.appendingPathComponent("profiles.json")
         self.bindingsURL = base.appendingPathComponent("bindings.json")
+        if directory == nil {
+            Self.migrateFromLegacyDirectory(to: base)
+        }
         self.load()
     }
 
+    /// Profiles are user data, so they live in Application Support, which the system does not
+    /// purge. `Caches` — where this used to point — can be emptied under disk pressure, taking
+    /// every saved profile and chat binding with it.
     public static func defaultDirectory() -> URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return support.appendingPathComponent("voice-studio/profiles", isDirectory: true)
+    }
+
+    /// The directory the store used before profiles moved out of `Caches`.
+    private static func legacyDirectory() -> URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return caches.appendingPathComponent("voice-studio/profiles", isDirectory: true)
+    }
+
+    /// Move the files from the old location to the new one, once. A move rather than a copy: a
+    /// leftover copy in `Caches` would be purged at some point anyway, and a half-migrated pair of
+    /// files is worse than one authoritative set. Only files the new directory does not already
+    /// have are moved, so an existing store always wins over an older one, and a failure leaves
+    /// the legacy file in place for the next launch to try again rather than throwing into init.
+    private static func migrateFromLegacyDirectory(to destination: URL) {
+        let legacy = Self.legacyDirectory()
+        guard legacy != destination else { return }
+        let fileManager = FileManager.default
+        for name in ["profiles.json", "bindings.json"] {
+            let source = legacy.appendingPathComponent(name)
+            let target = destination.appendingPathComponent(name)
+            guard fileManager.fileExists(atPath: source.path), !fileManager.fileExists(atPath: target.path) else { continue }
+            do {
+                try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
+                try fileManager.moveItem(at: source, to: target)
+            } catch {
+                // Migration failure must not stop the store from opening: in-memory state starts
+                // empty, the legacy file stays where it is, and the next launch retries.
+            }
+        }
     }
 
     // MARK: - Persistence

@@ -20,12 +20,16 @@ public final class VoiceStudio: @unchecked Sendable {
     private let processor: VoiceMessageProcessor
 
     private let queue = DispatchQueue(label: "VoiceStudio.Coordinator")
-    private var enabled: Bool = false
     private var lowPower: Bool = false
 
     /// The single global instance. There is one coordinator because the device has one Neural
     /// Engine and because processing must not run two heavy jobs at once.
     public static let shared = VoiceStudio()
+
+    /// `UserDefaults` key for the master switch. The standard suite, not a shared one: a
+    /// sideloaded install has no app group, and this flag only ever needs to be read by the app
+    /// itself.
+    private static let enabledKey = "voiceStudio.isEnabled"
 
     public init(
         profiles: VoiceProfileStore = VoiceProfileStore(),
@@ -44,9 +48,12 @@ public final class VoiceStudio: @unchecked Sendable {
     /// Whether Voice Studio is enabled at all. When off, every hook returns "send the original"
     /// without touching the recording, which is the spec's requirement that turning it off changes
     /// nothing about how Telegram behaves.
+    ///
+    /// The value is persisted in `UserDefaults.standard`: the switch is a preference, not session
+    /// state, so it survives a relaunch instead of resetting to off every time the app starts.
     public var isEnabled: Bool {
-        get { self.queue.sync { self.enabled } }
-        set { self.queue.sync { self.enabled = newValue } }
+        get { self.queue.sync { UserDefaults.standard.bool(forKey: VoiceStudio.enabledKey) } }
+        set { self.queue.sync { UserDefaults.standard.set(newValue, forKey: VoiceStudio.enabledKey) } }
     }
 
     public var isLowPower: Bool {
