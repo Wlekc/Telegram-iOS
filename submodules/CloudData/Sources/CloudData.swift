@@ -1,5 +1,4 @@
 import Foundation
-import CloudKit
 import MtProtoKit
 import SwiftSignalKit
 import EncryptionProvider
@@ -9,80 +8,24 @@ private enum FetchError {
     case networkUnavailable
 }
 
-// `SecTaskCreateFromSelf`/`SecTaskCopyValueForEntitlement` are exported by
-// Security.framework but not visible through the iOS SDK's Swift `Security`
-// module, so resolve them by symbol name.
-private func cloudKitContainerEntitlementAvailable() -> Bool {
-    typealias SecTaskCreateFn = @convention(c) (CFAllocator?) -> OpaquePointer?
-    typealias SecTaskCopyValueFn = @convention(c) (OpaquePointer?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<AnyObject>?
-    guard let handle = dlopen(nil, RTLD_LAZY) else {
-        return false
-    }
-    guard let createSymbol = dlsym(handle, "SecTaskCreateFromSelf"), let copySymbol = dlsym(handle, "SecTaskCopyValueForEntitlement") else {
-        return false
-    }
-    let createTask = unsafeBitCast(createSymbol, to: SecTaskCreateFn.self)
-    let copyValue = unsafeBitCast(copySymbol, to: SecTaskCopyValueFn.self)
-    guard let task = createTask(kCFAllocatorDefault) else {
-        return false
-    }
-    guard let unmanagedValue = copyValue(task, "com.apple.developer.icloud-container-identifiers" as CFString, nil) else {
-        return false
-    }
-    let value = unmanagedValue.takeUnretainedValue()
-    guard let identifiers = value as? [String] else {
-        return false
-    }
-    return !identifiers.isEmpty
-}
-
+// iCloud is disabled in this build: the app ships without the
+// com.apple.developer.icloud-* entitlements (enable_icloud = false), so
+// `CKContainer.default()` would trap, and `FileManager.ubiquityIdentityToken`
+// talks to the CloudDocs XPC service, which recursed to a stack overflow on
+// sideloaded builds (the observed launch crash, depth 1305). No CloudKit
+// object is ever constructed here: the fetch fails and the caller falls back
+// to seed DCs. The failure is delivered asynchronously — a synchronous error
+// re-enters `restart` in `CloudDataPrefixContext.fetch`, whose `completed`
+// handler resubscribes on the spot, and the nested subscriptions overflowed
+// the stack. `.generic` makes `catch` emit `.single(nil)` — a value, so
+// `take(1)` completes and `restart` stops: no retries, no recursion.
 @available(iOS 10.0, *)
 private func fetchRawData(prefix: String) -> Signal<Data, FetchError> {
     return Signal { subscriber in
-        // `CKContainer.default()` traps when the app has no iCloud container
-        // entitlement (sideloaded builds signed with a personal/free certificate
-        // lose it). Read the entitlement straight from the code signature with
-        // SecTask — never `FileManager.ubiquityIdentityToken`, which talks to
-        // the CloudDocs XPC service and recurses to a stack overflow on such
-        // builds. Without a container entitlement skip the fetch and let the
-        // caller fall back to seed DCs.
-        guard cloudKitContainerEntitlementAvailable() else {
-            subscriber.putError(.networkUnavailable)
-            subscriber.putCompletion()
-            return EmptyDisposable
+        DispatchQueue.global(qos: .utility).async {
+            subscriber.putError(.generic)
         }
-        let container = CKContainer.default()
-        let publicDatabase = container.database(with: .public)
-        let recordId = CKRecord.ID(recordName: "emergency-datacenter-\(prefix)")
-        publicDatabase.fetch(withRecordID: recordId, completionHandler: { record, error in
-            if let error = error {
-                print("publicDatabase.fetch error: \(error)")
-                let nsError = error as NSError
-                if nsError.domain == CKError.errorDomain, nsError.code == 1 {
-                    subscriber.putError(.networkUnavailable)
-                } else {
-                    subscriber.putError(.generic)
-                }
-            } else if let record = record {
-                guard let dataString = record.object(forKey: "data") as? String else {
-                    subscriber.putError(.generic)
-                    return
-                }
-                guard let data = Data(base64Encoded: dataString, options: [.ignoreUnknownCharacters]) else {
-                    subscriber.putError(.generic)
-                    return
-                }
-                var resultData = data
-                resultData.count = 256
-                subscriber.putNext(resultData)
-                subscriber.putCompletion()
-            } else {
-                subscriber.putError(.generic)
-            }
-        })
-        
-        return ActionDisposable {
-        }
+        return EmptyDisposable
     }
 }
 
