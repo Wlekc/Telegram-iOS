@@ -113,6 +113,25 @@ extern "C" const char *vs_onnx_session_input_name(VSOnnxSession *session, int32_
   return session->inputNames[static_cast<size_t>(index)].c_str();
 }
 
+extern "C" int32_t vs_onnx_session_input_shape(VSOnnxSession *session, int32_t index, int64_t *out_shape) {
+  if (session == nullptr || out_shape == nullptr || index < 0 ||
+      static_cast<size_t>(index) >= session->inputNames.size()) {
+    return 0;
+  }
+  try {
+    Ort::TypeInfo typeInfo = session->session.GetInputTypeInfo(static_cast<size_t>(index));
+    Ort::TensorTypeAndShapeInfo shapeInfo = typeInfo.GetTensorTypeAndShapeInfo();
+    const std::vector<int64_t> dims = shapeInfo.GetShape();
+    const size_t stored = std::min<size_t>(dims.size(), 4);
+    for (size_t i = 0; i < stored; i++) {
+      out_shape[i] = dims[i];
+    }
+    return static_cast<int32_t>(dims.size());
+  } catch (...) {
+    return 0;
+  }
+}
+
 extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
                                        const float *audio, int64_t audio_count,
                                        const float *f0, int64_t f0_count,
@@ -243,6 +262,130 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
     std::memcpy(copy, outputs[0].GetTensorData<float>(), sizeof(float) * static_cast<size_t>(count));
     *out_samples = copy;
     *out_count = count;
+    return 0;
+  } catch (const Ort::Exception &exception) {
+    if (error_out != nullptr) {
+      *error_out = DuplicateString(exception.what());
+    }
+    return 5;
+  } catch (...) {
+    if (error_out != nullptr) {
+      *error_out = DuplicateString("unknown error during ONNX inference");
+    }
+    return 6;
+  }
+}
+
+struct VSOnnxRun {
+  VSOnnxSession *session;
+  Ort::MemoryInfo memoryInfo;
+  std::vector<std::string> names;
+  std::vector<Ort::Value> values;
+
+  explicit VSOnnxRun(VSOnnxSession *owner)
+      : session(owner), memoryInfo(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault)) {}
+};
+
+namespace {
+
+int64_t ElementCount(const int64_t *shape, int32_t rank) {
+  int64_t count = 1;
+  for (int32_t i = 0; i < rank; i++) {
+    count *= shape[i];
+  }
+  return count;
+}
+
+} // namespace
+
+extern "C" VSOnnxRun *vs_onnx_run_create(VSOnnxSession *session) {
+  if (session == nullptr) {
+    return nullptr;
+  }
+  return new VSOnnxRun(session);
+}
+
+extern "C" void vs_onnx_run_destroy(VSOnnxRun *run) {
+  delete run;
+}
+
+extern "C" void vs_onnx_run_add_f32(VSOnnxRun *run, const char *name, const float *data, const int64_t *shape, int32_t rank) {
+  if (run == nullptr || name == nullptr || data == nullptr || shape == nullptr || rank <= 0) {
+    return;
+  }
+  run->names.emplace_back(name);
+  run->values.push_back(Ort::Value::CreateTensor<float>(run->memoryInfo, const_cast<float *>(data), static_cast<size_t>(ElementCount(shape, rank)), shape, static_cast<size_t>(rank)));
+}
+
+extern "C" void vs_onnx_run_add_i64(VSOnnxRun *run, const char *name, const int64_t *data, const int64_t *shape, int32_t rank) {
+  if (run == nullptr || name == nullptr || data == nullptr || shape == nullptr || rank <= 0) {
+    return;
+  }
+  run->names.emplace_back(name);
+  run->values.push_back(Ort::Value::CreateTensor<int64_t>(run->memoryInfo, const_cast<int64_t *>(data), static_cast<size_t>(ElementCount(shape, rank)), shape, static_cast<size_t>(rank)));
+}
+
+extern "C" int32_t vs_onnx_run_execute(VSOnnxRun *run,
+                                       float **out_samples, int64_t *out_count,
+                                       int64_t *out_shape, int32_t *out_rank,
+                                       char **error_out) {
+  if (error_out != nullptr) {
+    *error_out = nullptr;
+  }
+  if (run == nullptr || run->session == nullptr || out_samples == nullptr || out_count == nullptr) {
+    if (error_out != nullptr) {
+      *error_out = DuplicateString("invalid multi-run arguments");
+    }
+    return 1;
+  }
+  *out_samples = nullptr;
+  *out_count = 0;
+  if (out_rank != nullptr) {
+    *out_rank = 0;
+  }
+
+  try {
+    std::vector<const char *> namePtrs;
+    namePtrs.reserve(run->names.size());
+    for (const std::string &name : run->names) {
+      namePtrs.push_back(name.c_str());
+    }
+    std::vector<Ort::Value> outputs = run->session->session.Run(
+        Ort::RunOptions{nullptr}, namePtrs.data(), run->values.data(), run->values.size(), nullptr, 0);
+    if (outputs.empty() || !outputs[0].IsTensor()) {
+      if (error_out != nullptr) {
+        *error_out = DuplicateString("graph produced no tensor output");
+      }
+      return 3;
+    }
+    Ort::TensorTypeAndShapeInfo info = outputs[0].GetTensorTypeAndShapeInfo();
+    if (info.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+      if (error_out != nullptr) {
+        *error_out = DuplicateString("graph output is not float32");
+      }
+      return 3;
+    }
+    const int64_t count = static_cast<int64_t>(info.GetElementCount());
+    float *copy = static_cast<float *>(std::malloc(sizeof(float) * static_cast<size_t>(std::max<int64_t>(count, 1))));
+    if (copy == nullptr) {
+      if (error_out != nullptr) {
+        *error_out = DuplicateString("out of memory copying the model output");
+      }
+      return 4;
+    }
+    std::memcpy(copy, outputs[0].GetTensorData<float>(), sizeof(float) * static_cast<size_t>(count));
+    *out_samples = copy;
+    *out_count = count;
+    if (out_shape != nullptr) {
+      const std::vector<int64_t> dims = info.GetShape();
+      const size_t stored = std::min<size_t>(dims.size(), 4);
+      for (size_t i = 0; i < stored; i++) {
+        out_shape[i] = dims[i];
+      }
+      if (out_rank != nullptr) {
+        *out_rank = static_cast<int32_t>(dims.size());
+      }
+    }
     return 0;
   } catch (const Ort::Exception &exception) {
     if (error_out != nullptr) {

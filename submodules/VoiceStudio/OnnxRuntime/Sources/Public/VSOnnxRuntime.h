@@ -24,6 +24,11 @@ void vs_onnx_session_destroy(VSOnnxSession *session);
 int32_t vs_onnx_session_input_count(VSOnnxSession *session);
 const char *vs_onnx_session_input_name(VSOnnxSession *session, int32_t index);
 
+/// Declared shape of the i-th input: dimensions are written into `out_shape` (capacity 4)
+/// and the rank (possibly > 4, dimensions beyond the fourth are not reported) returned.
+/// A dimension of -1 means dynamic. Returns 0 on an invalid index.
+int32_t vs_onnx_session_input_shape(VSOnnxSession *session, int32_t index, int64_t *out_shape);
+
 /// Run one waveform through the graph.
 ///
 /// `audio`/`audio_count` is a mono float32 signal. The graph's waveform input is the first
@@ -43,6 +48,26 @@ int32_t vs_onnx_session_run(VSOnnxSession *session,
 
 void vs_onnx_free_samples(float *samples);
 void vs_onnx_free_string(char *string);
+
+/// A multi-input run being assembled for a session. Tensor data is borrowed, not copied:
+/// it must stay alive until vs_onnx_run_execute returns.
+typedef struct VSOnnxRun VSOnnxRun;
+
+VSOnnxRun *vs_onnx_run_create(VSOnnxSession *session);
+void vs_onnx_run_destroy(VSOnnxRun *run);
+
+/// Add one float32 (or int64) tensor input. `shape` has `rank` entries (1..4 supported
+/// by the caller convention; the runtime accepts any rank the buffer describes).
+void vs_onnx_run_add_f32(VSOnnxRun *run, const char *name, const float *data, const int64_t *shape, int32_t rank);
+void vs_onnx_run_add_i64(VSOnnxRun *run, const char *name, const int64_t *data, const int64_t *shape, int32_t rank);
+
+/// Execute the assembled run. On success returns 0, a malloc'd float32 output buffer
+/// (free with vs_onnx_free_samples), its element count, and up to four leading dimensions
+/// of its shape. On failure returns non-zero and stores a malloc'd message when asked.
+int32_t vs_onnx_run_execute(VSOnnxRun *run,
+                            float **out_samples, int64_t *out_count,
+                            int64_t *out_shape, int32_t *out_rank,
+                            char **error_out);
 
 #ifdef __cplusplus
 }

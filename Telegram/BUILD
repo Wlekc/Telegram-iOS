@@ -2011,6 +2011,23 @@ plist_fragment(
                 </array>
             </dict>
         </dict>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>PyTorch Checkpoint</string>
+            <key>UTTypeIdentifier</key>
+            <string>org.telegram.Telegram-iOS.pth</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>pth</string>
+                </array>
+            </dict>
+        </dict>
     </array>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
@@ -2089,6 +2106,7 @@ ios_application(
     ],
     resources = [
         ":LaunchScreen",
+        "//third-party/rvc-templates:templates",
         #":DefaultAppIcon",
     ] + ([":WidgetRuntimeExtension_ExtensionPoint"] if telegram_has_widget_runtime_extension else []),
     frameworks = [

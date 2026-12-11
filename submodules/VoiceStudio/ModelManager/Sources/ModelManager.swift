@@ -16,6 +16,9 @@ public struct ModelDescriptor: Equatable {
     public enum Format: String, CaseIterable {
         case onnx = "onnx"
         case index = "index"
+        /// A voice converted on-device from a `.pth` checkpoint: a template graph plus its
+        /// `weights.bin`, kept together in a per-voice directory under the models folder.
+        case converted = "converted"
     }
 
     public let identifier: String
@@ -31,9 +34,11 @@ public struct ModelDescriptor: Equatable {
     public let checksum: String
     /// Free-text provenance recorded at import (the picker, a download URL, ...).
     public let source: String?
+    /// Generator sample rate for converted voices (32000/40000/48000); 0 when not applicable.
+    public let sampleRate: Int
     public let importedAt: Date
 
-    public init(identifier: String, displayName: String, format: Format, fileName: String, indexFileName: String? = nil, byteSize: Int64, checksum: String, source: String?, importedAt: Date) {
+    public init(identifier: String, displayName: String, format: Format, fileName: String, indexFileName: String? = nil, byteSize: Int64, checksum: String, source: String?, importedAt: Date, sampleRate: Int = 0) {
         self.identifier = identifier
         self.displayName = displayName
         self.format = format
@@ -42,6 +47,7 @@ public struct ModelDescriptor: Equatable {
         self.byteSize = byteSize
         self.checksum = checksum
         self.source = source
+        self.sampleRate = sampleRate
         self.importedAt = importedAt
     }
 }
@@ -124,6 +130,7 @@ public final class ModelManager: @unchecked Sendable {
             "byteSize": descriptor.byteSize,
             "checksum": descriptor.checksum,
             "source": descriptor.source ?? "",
+            "sampleRate": descriptor.sampleRate,
             "importedAt": descriptor.importedAt.timeIntervalSince1970,
         ]
     }
@@ -140,6 +147,7 @@ public final class ModelManager: @unchecked Sendable {
         }
         let indexFileName = (json["indexFileName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let source = (json["source"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let sampleRate = (json["sampleRate"] as? NSNumber)?.intValue ?? 0
         let importedAt = (json["importedAt"] as? Double).map { Date(timeIntervalSince1970: $0) } ?? Date()
         return ModelDescriptor(
             identifier: identifier,
@@ -150,7 +158,8 @@ public final class ModelManager: @unchecked Sendable {
             byteSize: byteSize,
             checksum: checksum,
             source: source,
-            importedAt: importedAt
+            importedAt: importedAt,
+            sampleRate: sampleRate
         )
     }
 
@@ -166,10 +175,10 @@ public final class ModelManager: @unchecked Sendable {
         return self.queue.sync { self.index[identifier] }
     }
 
-    /// Models a profile can select: imported `.onnx` graphs. An `.index` on its own is not a
-    /// model anyone can pick; it only matters attached to one.
+    /// Models a profile can select: imported `.onnx` graphs and converted `.pth` voices. An
+    /// `.index` on its own is not a model anyone can pick; it only matters attached to one.
     public func usableModels() -> [ModelDescriptor] {
-        return self.models().filter { $0.format == .onnx }
+        return self.models().filter { $0.format == .onnx || $0.format == .converted }
     }
 
     public func modelsDirectoryPath() -> String {
@@ -309,6 +318,49 @@ public final class ModelManager: @unchecked Sendable {
         }
     }
 
+    /// Directory a converted voice's files live in (`<models>/<identifier>/`).
+    public func voiceDirectoryURL(identifier: String) -> URL {
+        return self.modelsDirectory.appendingPathComponent(identifier, isDirectory: true)
+    }
+
+    /// Register a voice that was converted from a `.pth` into `voiceDirectoryURL`. The caller
+    /// owns the conversion; this only records the result: the template graph is `model.onnx`
+    /// inside the directory, weights sit beside it, and the retrieval index (when present in
+    /// the directory) is referenced by its converted path.
+    @discardableResult
+    public func registerConvertedVoice(identifier: String, displayName: String, byteSize: Int64, checksum: String, source: String?, sampleRate: Int, hasIndex: Bool) -> ModelDescriptor {
+        let descriptor = ModelDescriptor(
+            identifier: identifier,
+            displayName: displayName,
+            format: .converted,
+            fileName: "\(identifier)/model.onnx",
+            indexFileName: hasIndex ? "\(identifier)/voice.index" : nil,
+            byteSize: byteSize,
+            checksum: checksum,
+            source: source,
+            importedAt: Date(),
+            sampleRate: sampleRate
+        )
+        self.queue.sync {
+            self.index[identifier] = descriptor
+            self.saveIndex()
+        }
+        return descriptor
+    }
+
+    /// Point a model's index reference at an explicit stored file name (used after copying an
+    /// `.index` into a converted voice's directory).
+    @discardableResult
+    public func setIndexFileName(identifier: String, fileName: String?) -> ModelDescriptor? {
+        return self.queue.sync {
+            guard var descriptor = self.index[identifier] else { return nil }
+            descriptor.indexFileName = fileName
+            self.index[identifier] = descriptor
+            self.saveIndex()
+            return descriptor
+        }
+    }
+
     // MARK: - Deletion
 
     public func deleteModel(identifier: String) -> Signal<Bool, ModelManagerError> {
@@ -322,9 +374,14 @@ public final class ModelManager: @unchecked Sendable {
             var removedFiles: [String] = []
             self.queue.sync {
                 if let descriptor = self.index[identifier] {
-                    removedFiles.append(descriptor.fileName)
-                    if let indexFileName = descriptor.indexFileName {
-                        removedFiles.append(indexFileName)
+                    if descriptor.format == .converted {
+                        // The whole per-voice directory (graph, weights.bin, voice.index).
+                        removedFiles.append(identifier)
+                    } else {
+                        removedFiles.append(descriptor.fileName)
+                        if let indexFileName = descriptor.indexFileName {
+                            removedFiles.append(indexFileName)
+                        }
                     }
                 }
                 // Deleting an `.index` that a model references un-pairs it instead of leaving a
@@ -410,7 +467,9 @@ public final class ModelManager: @unchecked Sendable {
 
 /// Minimal SHA-256, so the manager does not need a dependency on a crypto module just to compare
 /// bytes. Verified against the standard test vectors in `ModelManagerTests`.
-struct SHA256Context {
+public struct SHA256Context {
+    public init() {}
+
     private var state: [UInt32] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
         0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
@@ -429,7 +488,7 @@ struct SHA256Context {
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
     ]
 
-    mutating func update(data: UnsafePointer<UInt8>, count: Int) {
+    public mutating func update(data: UnsafePointer<UInt8>, count: Int) {
         self.totalLength += UInt64(count)
         self.buffer.append(contentsOf: UnsafeBufferPointer(start: data, count: count))
         while self.buffer.count >= 64 {
@@ -439,7 +498,7 @@ struct SHA256Context {
         }
     }
 
-    mutating func finalize(digest: UnsafeMutablePointer<UInt8>) {
+    public mutating func finalize(digest: UnsafeMutablePointer<UInt8>) {
         let bitLength = self.totalLength * 8
         self.buffer.append(0x80)
         while self.buffer.count % 64 != 56 {

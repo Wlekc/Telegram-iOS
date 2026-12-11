@@ -4,17 +4,32 @@ import VoiceStudioAudioIO
 import VoiceStudioVoiceProfiles
 
 /// Everything one character-voice conversion needs, assembled by the coordinator at processing
-/// time and thrown away right after: where the model lives, its optional retrieval index, and
-/// the pitch transpose in semitones (the resolved profile's pitch setting).
+/// time and thrown away right after: where the model lives, its optional retrieval index, the
+/// pitch transpose in semitones (the resolved profile's pitch setting), and — for voices
+/// converted from `.pth` on-device — the HuBERT/RMVPE engine graphs and the generator's sample
+/// rate. A plain imported `.onnx` graph leaves the engine URLs nil and runs as one waveform
+/// graph instead.
 public struct CharacterModelRequest {
     public let modelURL: URL
     public let indexURL: URL?
     public let pitchSemitones: Float
+    /// Content-encoder graph (HuBERT/ContentVec). Non-nil selects the three-stage pipeline.
+    public let hubertURL: URL?
+    /// Pitch-estimator graph (RMVPE). Used together with `hubertURL`.
+    public let rmvpeURL: URL?
+    /// Generator output rate for the three-stage pipeline (32000/40000/48000).
+    public let modelSampleRate: Int
+    /// Retrieval-index blend 0...1 (0.75 is the RVC community default).
+    public let indexRate: Float
 
-    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float) {
+    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float, hubertURL: URL? = nil, rmvpeURL: URL? = nil, modelSampleRate: Int = 48000, indexRate: Float = 0.75) {
         self.modelURL = modelURL
         self.indexURL = indexURL
         self.pitchSemitones = pitchSemitones
+        self.hubertURL = hubertURL
+        self.rmvpeURL = rmvpeURL
+        self.modelSampleRate = modelSampleRate
+        self.indexRate = indexRate
     }
 }
 
