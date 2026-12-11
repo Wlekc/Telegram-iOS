@@ -66,14 +66,11 @@ public final class VoiceConversionAdapter: VoiceConverting {
         }
 
         // Check the model actually exposes the features the converter contract needs before we spend
-        // a single inference on it.
-        guard let outputName = self.model.signature.outputNames.first, self.model.signature.inputNames.contains(where: VoiceConversionSignature.expectedInputNames.contains) else {
-            throw CoreMLRuntimeError.incompatibleSignature(
-                expected: VoiceConversionSignature.expectedInputNames.joined(separator: ","),
-                actual: self.model.signature.description
-            )
+        // a single inference on it. A model that does not fit is skipped, not fatal: the DSP chain
+        // still runs, so selecting an imported model can never take the built-in presets down with it.
+        guard self.model.signature.outputNames.first != nil, self.model.signature.inputNames.contains(where: VoiceConversionSignature.expectedInputNames.contains) else {
+            return samples
         }
-        _ = outputName
 
         let windowSamples = Int(self.windowSeconds * sampleRate)
         guard windowSamples > 0, samples.count >= windowSamples / 2 else {
@@ -118,12 +115,52 @@ public final class VoiceConversionAdapter: VoiceConverting {
     }
 
     private func convertWindow(chunk: [Float]) throws -> [Float] {
-        // The converter's actual inference would go here: spectrogram → model → inverse
-        // spectrogram. Implemented as a no-op passthrough on this branch so the pipeline, the
-        // cross-fade and the memory accounting are exercised against a real, if empty, model call;
-        // a concrete model is slotted in at `self.runtime.predict` without changing anything around
-        // it, which is why the fallback and the tests below it do not depend on any model existing.
-        return chunk
+        // Real inference, for the model shape this adapter can honestly serve: a single required
+        // float32 waveform input (`audio`/`input`) whose element count is the window it was built
+        // for. The chunk is cut into that many samples at a time, each block is run through the
+        // model, and the outputs are stitched back to the chunk's length.
+        //
+        // Everything else returns the chunk unchanged, and the DSP chain still runs on it: a
+        // spectral model (mel/features input, or extra inputs like an f0 contour or a speaker
+        // embedding) needs a spectrogram front-end this adapter does not build, and feeding it raw
+        // samples would produce garbage rather than a voice. Passthrough is the degradation the
+        // file promises — never a mangled recording, never a lost one.
+        guard !chunk.isEmpty else { return chunk }
+
+        let descriptions = self.model.model.modelDescription.inputDescriptionsByName
+        let required = descriptions.filter { !$0.value.isOptional }
+        guard required.count == 1, let (inputName, description) = required.first,
+              inputName == "audio" || inputName == "input",
+              description.type == .multiArray,
+              let constraint = description.multiArrayConstraint else {
+            return chunk
+        }
+
+        let shape = constraint.shape.map { $0.intValue }
+        let blockSize = shape.reduce(1) { $0 * $1 }
+        guard blockSize > 0 else { return chunk }
+
+        var output: [Float] = []
+        output.reserveCapacity(chunk.count)
+        var offset = 0
+        while offset < chunk.count {
+            let block = Array(chunk[offset ..< min(offset + blockSize, chunk.count)])
+            guard let array = CoreMLRuntime.makeArray(shape: shape) else { return chunk }
+            CoreMLRuntime.fill(array, with: block)
+            guard let produced = try? self.runtime.predict(model: self.model, inputName: inputName, array: array),
+                  produced.dataType == .float32 else {
+                return chunk
+            }
+            let samples = CoreMLRuntime.samples(from: produced)
+            if samples.count >= block.count {
+                output.append(contentsOf: samples.prefix(block.count))
+            } else {
+                output.append(contentsOf: samples)
+                output.append(contentsOf: block.dropFirst(samples.count))
+            }
+            offset += blockSize
+        }
+        return output.count == chunk.count ? output : chunk
     }
 
     private func convertWhole(samples: [Float]) throws -> [Float] {

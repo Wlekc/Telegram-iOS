@@ -12,6 +12,7 @@ swift_library(
     linkopts = [
         "-framework", "UIKit",
         "-framework", "Foundation",
+        "-framework", "UniformTypeIdentifiers",
     ],
     deps = [
         "//submodules/SSignalKit/SwiftSignalKit",
@@ -27,6 +28,7 @@ swift_library(
         "//submodules/VoiceStudio/ModelManager:ModelManager",
         "//submodules/VoiceStudio/VoiceProfiles:VoiceProfiles",
         "//submodules/VoiceStudio/Processing:Processing",
+        "//third-party/ZipArchive:ZipArchive",
     ],
     visibility = [
         "//visibility:public",

@@ -203,6 +203,59 @@
 				</array>
 			</dict>
 		</dict>
+		<dict>
+		    <key>UTTypeConformsTo</key>
+		    <array>
+		        <string>public.data</string>
+		    </array>
+		    <key>UTTypeDescription</key>
+		    <string>Core ML Model</string>
+		    <key>UTTypeIdentifier</key>
+		    <string>org.telegram.Telegram-iOS.mlmodel</string>
+		    <key>UTTypeTagSpecification</key>
+		    <dict>
+		        <key>public.filename-extension</key>
+		        <array>
+		            <string>mlmodel</string>
+		        </array>
+		    </dict>
+		</dict>
+		<dict>
+		    <key>UTTypeConformsTo</key>
+		    <array>
+		        <string>public.package</string>
+		        <string>public.data</string>
+		    </array>
+		    <key>UTTypeDescription</key>
+		    <string>Core ML Model Package</string>
+		    <key>UTTypeIdentifier</key>
+		    <string>org.telegram.Telegram-iOS.mlpackage</string>
+		    <key>UTTypeTagSpecification</key>
+		    <dict>
+		        <key>public.filename-extension</key>
+		        <array>
+		            <string>mlpackage</string>
+		        </array>
+		    </dict>
+		</dict>
+		<dict>
+		    <key>UTTypeConformsTo</key>
+		    <array>
+		        <string>public.package</string>
+		        <string>public.data</string>
+		    </array>
+		    <key>UTTypeDescription</key>
+		    <string>Compiled Core ML Model</string>
+		    <key>UTTypeIdentifier</key>
+		    <string>org.telegram.Telegram-iOS.mlmodelc</string>
+		    <key>UTTypeTagSpecification</key>
+		    <dict>
+		        <key>public.filename-extension</key>
+		        <array>
+		            <string>mlmodelc</string>
+		        </array>
+		    </dict>
+		</dict>
 	</array>
 </dict>
 </plist>
