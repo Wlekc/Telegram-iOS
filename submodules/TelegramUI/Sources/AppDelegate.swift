@@ -70,6 +70,33 @@ private func isTonTransferUrl(_ url: URL) -> Bool {
         && WalletContext.transferAddress(from: url.absoluteString) != nil
 }
 
+// A sideloaded install re-signs the app: the bundle id gains a team suffix and
+// the signing profile may carry no app-group entitlement at all, so a group
+// name assembled from the bundle id never resolves. Read the groups the process
+// actually has from its code signature instead. `SecTask…` is not exported to
+// the iOS SDK's Swift `Security` module, hence the symbol lookup.
+private func entitlementApplicationGroupIdentifier() -> String? {
+    typealias SecTaskCreateFn = @convention(c) (CFAllocator?) -> OpaquePointer?
+    typealias SecTaskCopyValueFn = @convention(c) (OpaquePointer?, CFString, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<AnyObject>?
+    guard let handle = dlopen(nil, RTLD_LAZY),
+          let createSymbol = dlsym(handle, "SecTaskCreateFromSelf"),
+          let copySymbol = dlsym(handle, "SecTaskCopyValueForEntitlement") else {
+        return nil
+    }
+    let createTask = unsafeBitCast(createSymbol, to: SecTaskCreateFn.self)
+    let copyValue = unsafeBitCast(copySymbol, to: SecTaskCopyValueFn.self)
+    guard let task = createTask(kCFAllocatorDefault) else {
+        return nil
+    }
+    guard let unmanagedGroups = copyValue(task, "com.apple.security.application-groups" as CFString, nil) else {
+        return nil
+    }
+    guard let groups = unmanagedGroups.takeUnretainedValue() as? [String] else {
+        return nil
+    }
+    return groups.first
+}
+
 private var testIsLaunched = false
 
 private func isKeyboardWindow(window: NSObject) -> Bool {
@@ -305,10 +332,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         }
         
         let baseAppBundleId = Bundle.main.bundleIdentifier!
-        let appGroupName = "group.\(baseAppBundleId)"
+        let appGroupName = entitlementApplicationGroupIdentifier() ?? "group.\(baseAppBundleId)"
 
         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
-        configuration.sharedContainerIdentifier = appGroupName
+        // Without the group entitlement there is no container to share with the
+        // background daemon; leave the session in the app's own container.
+        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) != nil {
+            configuration.sharedContainerIdentifier = appGroupName
+        }
         configuration.isDiscretionary = false
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
         self.urlSessions.append(session)
@@ -560,7 +591,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let appVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "unknown"
         
         let baseAppBundleId = Bundle.main.bundleIdentifier!
-        let appGroupName = "group.\(baseAppBundleId)"
+        let appGroupName = entitlementApplicationGroupIdentifier() ?? "group.\(baseAppBundleId)"
         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
         })
@@ -690,11 +721,12 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let appGroupUrl: URL
         if let maybeAppGroupUrl {
             appGroupUrl = maybeAppGroupUrl
-        } else if let fallbackUrl = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+        } else if let fallbackUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             // Hosts such as LiveContainer run the app as a guest without its app-group
             // entitlement, so no group container exists. Fall back to the app's own
-            // Documents container: the main app can still launch and store its data
-            // there (extensions sharing the group container do not run in such hosts).
+            // Application Support directory: the main app can still launch and store its
+            // data there (extensions sharing the group container do not run in such
+            // hosts). One attempt, no retries.
             appGroupUrl = fallbackUrl
         } else {
             self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
