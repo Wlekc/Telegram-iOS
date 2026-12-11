@@ -124,8 +124,7 @@ workflows:
         script: |
           set -euo pipefail
           cd "$SOURCE_DIR"
-          mkdir -p "$CM_BUILD_DIR/build/artifacts" "$CM_BUILD_DIR/build/verification"
-          cp bazel-bin/Telegram/Telegram.ipa "$CM_BUILD_DIR/build/artifacts/WleGram.ipa"
+          mkdir -p "$CM_BUILD_DIR/build/artifacts" "$CM_BUILD_DIR/build/verification" "$CM_BUILD_DIR/build/sideload"
           ditto -x -k bazel-bin/Telegram/Telegram.ipa "$CM_BUILD_DIR/build/verification"
           APP="$CM_BUILD_DIR/build/verification/Payload/Telegram.app"
           lipo -verify_arch arm64 "$APP/Telegram"
@@ -139,7 +138,17 @@ workflows:
           PY
           codesign -dv "$APP" 2>&1 || true
           echo 'Build verification only: fake signing does not permit installation on a physical iPhone.'
-          (cd "$CM_BUILD_DIR/build/artifacts" && zip -q -0 WleGram.zip WleGram.ipa && rm WleGram.ipa)
+          # Free-account sideload variant (SideStore/AltStore personal signing):
+          # every extension needs its own App ID and capabilities a free profile
+          # cannot grant (push, app groups, iCloud, associated domains), so strip
+          # extensions, the Watch app and the fake embedded profile. The sideload
+          # tool generates its own profile; the main app carries runtime fallbacks
+          # for the missing app-group/iCloud containers.
+          ditto "$CM_BUILD_DIR/build/verification/Payload" "$CM_BUILD_DIR/build/sideload/Payload"
+          SIDELOAD_APP="$CM_BUILD_DIR/build/sideload/Payload/Telegram.app"
+          rm -rf "$SIDELOAD_APP/PlugIns" "$SIDELOAD_APP/Watch" "$SIDELOAD_APP/SC_Info" "$SIDELOAD_APP/embedded.mobileprovision"
+          (cd "$CM_BUILD_DIR/build/sideload" && zip -q -r -0 WleGram.ipa Payload)
+          (cd "$CM_BUILD_DIR/build/sideload" && zip -q -0 "$CM_BUILD_DIR/build/artifacts/WleGram.zip" WleGram.ipa)
           ls -lh "$CM_BUILD_DIR/build/artifacts"
     artifacts:
       - build/artifacts/*.zip
