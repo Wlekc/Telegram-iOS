@@ -228,23 +228,31 @@ private final class PickleVM {
                 self.stack.append(.list([first, second, third]))
             case 0x61: // APPEND 'a'
                 let value = try self.pop()
-                guard case let .list(var list) = try self.top() else { throw self.error("APPEND to non-list") }
+                let topValue = try self.top()
+                guard case let .list(copiedList) = topValue else { throw self.error("APPEND to non-list") }
+                var list = copiedList
                 list.append(value)
                 try self.replaceTop(with: .list(list))
             case 0x65: // APPENDS 'e'
                 let items = try self.popMark()
-                guard case let .list(var list) = try self.top() else { throw self.error("APPENDS to non-list") }
+                let topValue = try self.top()
+                guard case let .list(copiedList) = topValue else { throw self.error("APPENDS to non-list") }
+                var list = copiedList
                 list.append(contentsOf: items)
                 try self.replaceTop(with: .list(list))
             case 0x73: // SETITEM 's'
                 let value = try self.pop()
                 let key = try self.pop()
-                guard case let .dict(var dict) = try self.top() else { throw self.error("SETITEM on non-dict") }
+                let topValue = try self.top()
+                guard case let .dict(copiedDict) = topValue else { throw self.error("SETITEM on non-dict") }
+                var dict = copiedDict
                 dict.append((key, value))
                 try self.replaceTop(with: .dict(dict))
             case 0x75: // SETITEMS 'u'
                 let items = try self.popMark()
-                guard case let .dict(var dict) = try self.top() else { throw self.error("SETITEMS on non-dict") }
+                let topValue = try self.top()
+                guard case let .dict(copiedDict) = topValue else { throw self.error("SETITEMS on non-dict") }
+                var dict = copiedDict
                 var index = 0
                 while index + 1 < items.count {
                     dict.append((items[index], items[index + 1]))
@@ -595,7 +603,7 @@ public enum PthConverter {
             }
             try handle.seek(toFileOffset: UInt64(entry.offset))
             let bytes = source.withUnsafeBytes { Data($0) }
-            try handle.write(contentsOf: bytes)
+            handle.write(contentsOf: bytes)
             written.insert(key)
         }
 

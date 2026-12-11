@@ -37,7 +37,8 @@ public enum RVCOnnxConverter {
 
         var estimatedBytes = Int64(input.count) * 4
         for url in [request.modelURL, request.hubertURL, request.rmvpeURL, request.indexURL].compactMap({ $0 }) {
-            estimatedBytes += ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0) ?? 0
+            let fileSize = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int64) ?? 0
+            estimatedBytes += fileSize
         }
         // External generator weights (weights.bin beside model.onnx) count too.
         let weightsURL = request.modelURL.deletingLastPathComponent().appendingPathComponent("weights.bin")
