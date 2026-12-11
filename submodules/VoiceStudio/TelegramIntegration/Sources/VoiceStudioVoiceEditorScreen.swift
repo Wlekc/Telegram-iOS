@@ -375,6 +375,12 @@ extension VoiceStudio {
         let arguments = VoiceStudioVoiceEditorArguments(context: context, existing: existing)
         arguments.onChanged = onChanged
 
+        // Built outside the `map` below on purpose: that closure captures `arguments` strongly,
+        // and a `[weak arguments]` declared inside it is a compile error (ImplicitStrongCapture).
+        let saveVoiceAction: () -> Void = { [weak arguments] in
+            arguments?.saveVoice()
+        }
+
         let signal = combineLatest(context.sharedContext.presentationData, arguments.statePromise.get())
         |> deliverOnMainQueue
         |> map { presentationData, state -> (ItemListControllerState, (ItemListNodeState, Any)) in
@@ -403,9 +409,7 @@ extension VoiceStudio {
                 presentationData: ItemListPresentationData(presentationData),
                 title: .text(existing?.name ?? "New Voice"),
                 leftNavigationButton: nil,
-                rightNavigationButton: ItemListNavigationButton(content: .text("Save"), style: .bold, enabled: canSave, action: { [weak arguments] in
-                    arguments?.saveVoice()
-                }),
+                rightNavigationButton: ItemListNavigationButton(content: .text("Save"), style: .bold, enabled: canSave, action: saveVoiceAction),
                 backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back)
             )
             let listState = ItemListNodeState(
