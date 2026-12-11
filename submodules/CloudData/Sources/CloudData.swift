@@ -1,5 +1,6 @@
 import Foundation
 import CloudKit
+import Security
 import MtProtoKit
 import SwiftSignalKit
 import EncryptionProvider
@@ -9,14 +10,31 @@ private enum FetchError {
     case networkUnavailable
 }
 
+private func cloudKitContainerEntitlementAvailable() -> Bool {
+    guard let task = SecTaskCreateFromSelf(kCFAllocatorDefault) else {
+        return false
+    }
+    var error: Unmanaged<CFError>?
+    guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.icloud-container-identifiers" as CFString, &error) else {
+        return false
+    }
+    guard let identifiers = value as? [String] else {
+        return false
+    }
+    return !identifiers.isEmpty
+}
+
 @available(iOS 10.0, *)
 private func fetchRawData(prefix: String) -> Signal<Data, FetchError> {
     return Signal { subscriber in
         // `CKContainer.default()` traps when the app has no iCloud container
         // entitlement (sideloaded builds signed with a personal/free certificate
-        // lose it). Without an ubiquity token there is no usable default
-        // container, so skip the fetch and let the caller fall back to seed DCs.
-        guard FileManager.default.ubiquityIdentityToken != nil else {
+        // lose it). Read the entitlement straight from the code signature with
+        // SecTask — never `FileManager.ubiquityIdentityToken`, which talks to
+        // the CloudDocs XPC service and recurses to a stack overflow on such
+        // builds. Without a container entitlement skip the fetch and let the
+        // caller fall back to seed DCs.
+        guard cloudKitContainerEntitlementAvailable() else {
             subscriber.putError(.networkUnavailable)
             subscriber.putCompletion()
             return EmptyDisposable
