@@ -172,7 +172,7 @@ private final class WleGramPluginsArguments {
             if scoped {
                 url.stopAccessingSecurityScopedResource()
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self = self else {
                     return
                 }
