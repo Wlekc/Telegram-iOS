@@ -116,7 +116,11 @@ def load_synth(rvc_root: Path, config_path: Path, checkpoint_path: Path):
         kwargs.setdefault("version", "v2")
     synth = SynthesizerTrn(**kwargs)
     checkpoint = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
-    state = checkpoint.get("model", checkpoint) if isinstance(checkpoint, dict) else checkpoint
+    # RVC checkpoints wrap the state dict under "weight" (training files) or "model".
+    if isinstance(checkpoint, dict):
+        state = checkpoint.get("weight") or checkpoint.get("model") or checkpoint
+    else:
+        state = checkpoint
     missing, unexpected = synth.load_state_dict(state, strict=False)
     if missing:
         fail(f"checkpoint is missing {len(missing)} tensors (first: {missing[0]}); "
