@@ -90,7 +90,17 @@ def load_synth(rvc_root: Path, config_path: Path, checkpoint_path: Path):
     )
 
     config = json.loads(config_path.read_text())
-    model_config = config.get("model", config)
+    # Accepted config shapes: a training config ({"model": {...}}), a weights.com-style
+    # metadata file ({"torchMetadata": {"config": {...}}}), or the bare model dict.
+    model_config = config.get("model") or config.get("torchMetadata", {}).get("config") or config
+    if isinstance(model_config, list):
+        # The checkpoint-embedded positional form, in SynthesizerTrn argument order.
+        keys = ["spec_channels", "segment_size", "inter_channels", "hidden_channels",
+                "filter_channels", "n_heads", "n_layers", "kernel_size", "p_dropout",
+                "resblock", "resblock_kernel_sizes", "resblock_dilation_sizes",
+                "upsample_rates", "upsample_initial_channel", "upsample_kernel_sizes",
+                "spk_embed_dim", "gin_channels", "sr"]
+        model_config = dict(zip(keys, model_config))
     kwargs = {}
     for key in inspect.signature(SynthesizerTrn.__init__).parameters:
         if key in model_config:
@@ -336,7 +346,12 @@ def build_pipeline(args) -> RVCOnnxPipeline:
               "fallback. Pitch quality will be noticeably worse.", file=sys.stderr)
 
     data_config = config.get("data", {})
-    model_sample_rate = int(data_config.get("sampling_rate", args.model_sample_rate))
+    metadata_config = config.get("torchMetadata", {}).get("config", {}) if isinstance(config, dict) else {}
+    model_sample_rate = int(
+        data_config.get("sampling_rate")
+        or metadata_config.get("sr")
+        or args.model_sample_rate
+    )
     hubert_layer = int(args.hubert_layer)
 
     def hubert_features(audio_16k, layer):
