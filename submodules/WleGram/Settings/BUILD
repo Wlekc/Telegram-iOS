@@ -5,6 +5,10 @@ swift_library(
     module_name = "WleGramSettings",
     srcs = glob(["Sources/**/*.swift"]),
     copts = ["-warnings-as-errors"],
+    linkopts = [
+        "-framework", "UIKit",
+        "-framework", "UniformTypeIdentifiers",
+    ],
     deps = [
         "//submodules/AccountContext:AccountContext",
         "//submodules/Display",

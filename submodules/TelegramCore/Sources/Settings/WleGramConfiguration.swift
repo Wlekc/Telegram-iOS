@@ -25,6 +25,13 @@ public enum WleGramConfiguration {
         return document.ghostMode
     }
 
+    public static func loadFile(at url: URL) throws -> WleGramAccountSettings {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let data = try handle.read(upToCount: 65_537) ?? Data()
+        return try self.decode(data)
+    }
+
     public static func encode(_ settings: WleGramAccountSettings) throws -> Data {
         try self.validate(settings)
         let encoder = JSONEncoder()

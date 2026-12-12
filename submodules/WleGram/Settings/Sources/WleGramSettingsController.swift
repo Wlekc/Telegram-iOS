@@ -14,6 +14,9 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
     case hideTyping(Bool)
     case hideOnline(Bool)
     case developmentInfo
+    case importConfiguration
+    case exportConfiguration
+    case configurationStatus(String)
 
     var section: ItemListSectionId {
         return 0
@@ -26,6 +29,9 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
         case .hideTyping: return 2
         case .hideOnline: return 3
         case .developmentInfo: return 4
+        case .importConfiguration: return 5
+        case .exportConfiguration: return 6
+        case .configurationStatus: return 7
         }
     }
 
@@ -61,6 +67,20 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 updated: { arguments.updateHideOnline?($0) }
             )
+        case .importConfiguration, .exportConfiguration:
+            let arguments = arguments as! WleGramSettingsArguments
+            let importing = self == .importConfiguration
+            return ItemListActionItem(
+                presentationData: presentationData, systemStyle: .glass,
+                title: importing ? "Импортировать настройки из JSON" : "Экспортировать настройки в JSON",
+                kind: .generic, alignment: .center,
+                sectionId: self.section, style: .blocks,
+                action: {
+                    if importing { arguments.importConfiguration?() } else { arguments.exportConfiguration?() }
+                }
+            )
+        case let .configurationStatus(text):
+            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
         case .developmentInfo:
             return ItemListTextItem(
                 presentationData: presentationData,
@@ -75,7 +95,14 @@ private final class WleGramSettingsArguments {
     var openVoiceStudio: (() -> Void)?
     var updateHideTyping: ((Bool) -> Void)?
     var updateHideOnline: ((Bool) -> Void)?
+    var importConfiguration: (() -> Void)?
+    var exportConfiguration: (() -> Void)?
+    let configurationFiles: WleGramConfigurationFiles
     let updateDisposable = MetaDisposable()
+
+    init(context: AccountContext) {
+        self.configurationFiles = WleGramConfigurationFiles(context: context)
+    }
 
     deinit {
         self.updateDisposable.dispose()
@@ -83,7 +110,7 @@ private final class WleGramSettingsArguments {
 }
 
 public func wleGramSettingsController(context: AccountContext) -> ViewController {
-    let arguments = WleGramSettingsArguments()
+    let arguments = WleGramSettingsArguments(context: context)
     arguments.updateHideTyping = { [weak arguments] value in
         arguments?.updateDisposable.set(updateWleGramAccountSettings(postbox: context.account.postbox, { settings in
             var settings = settings
@@ -98,9 +125,9 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
             return settings
         }).start())
     }
-    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(postbox: context.account.postbox))
+    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(postbox: context.account.postbox), arguments.configurationFiles.status.get())
     |> deliverOnMainQueue
-    |> map { presentationData, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, settings, status -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
             title: .text("WleGram"),
@@ -110,7 +137,7 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
         )
         let listState = ItemListNodeState(
             presentationData: ItemListPresentationData(presentationData),
-            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .developmentInfo],
+            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .developmentInfo, .importConfiguration, .exportConfiguration, .configurationStatus(status)],
             style: .blocks
         )
         return (controllerState, (listState, arguments))
@@ -120,6 +147,14 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
         (controller?.navigationController as? NavigationController)?.pushViewController(
             VoiceStudio.shared.makeSettingsScreen(context: context)
         )
+    }
+    arguments.importConfiguration = { [weak controller, weak arguments] in
+        guard let controller = controller else { return }
+        arguments?.configurationFiles.presentImport(from: controller)
+    }
+    arguments.exportConfiguration = { [weak controller, weak arguments] in
+        guard let controller = controller else { return }
+        arguments?.configurationFiles.presentExport(from: controller)
     }
     return controller
 }
