@@ -5,6 +5,7 @@ import TelegramPresentationData
 import TelegramUIPreferences
 import SwiftSignalKit
 import TelegramCore
+import WleGramDeletedMessages
 import Display
 import LegacyComponents
 import DeviceAccess
@@ -116,6 +117,9 @@ final class AuthorizedApplicationContext {
     private let loggedOutDisposable = MetaDisposable()
     private let inAppNotificationSettingsDisposable = MetaDisposable()
     private let notificationMessagesDisposable = MetaDisposable()
+    private let wleGramDeletedStore: DeletedMessageStore
+    private let wleGramDeletedCacheDisposable = MetaDisposable()
+    private let wleGramDeletedSignalDisposable = MetaDisposable()
     private let termsOfServiceUpdatesDisposable = MetaDisposable()
     private let termsOfServiceProceedToBotDisposable = MetaDisposable()
     private let watchNavigateToMessageDisposable = MetaDisposable()
@@ -166,6 +170,7 @@ final class AuthorizedApplicationContext {
         self.mainWindow = mainWindow
         self.lockedCoveringView = LockedWindowCoveringView(theme: presentationData.theme)
         
+        self.wleGramDeletedStore = DeletedMessageStore(directory: URL(fileURLWithPath: context.account.basePath).appendingPathComponent("wlegram", isDirectory: true))
         self.context = context
 
         self.showCallsTab = showCallsTab
@@ -522,6 +527,86 @@ final class AuthorizedApplicationContext {
             }
         }))
         
+        self.wleGramDeletedCacheDisposable.set((context.account.stateManager.notificationMessages
+        |> deliverOn(Queue.mainQueue())).start(next: { [weak self] messageGroups in
+            guard let self = self else {
+                return
+            }
+            let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
+            var records: [DeletedMessageRecord] = []
+            for (messages, _, _, _) in messageGroups {
+                for message in messages {
+                    guard message.flags.contains(.Incoming) else {
+                        continue
+                    }
+                    guard message.id.peerId.namespace != Namespaces.Peer.SecretChat else {
+                        continue
+                    }
+                    let peerTitle = message.peers[message.id.peerId].flatMap { EnginePeer($0) }?.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder) ?? "Чат"
+                    let authorTitle = message.author.flatMap { EnginePeer($0) }?.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder) ?? peerTitle
+                    var mediaKinds: [String] = []
+                    for media in message.media {
+                        let kind: String
+                        if media is TelegramMediaImage {
+                            kind = "Фото"
+                        } else if let file = media as? TelegramMediaFile {
+                            if file.isVideo {
+                                kind = "Видео"
+                            } else if file.isMusic {
+                                kind = "Музыка"
+                            } else {
+                                kind = "Файл"
+                            }
+                        } else if media is TelegramMediaAction {
+                            continue
+                        } else {
+                            kind = "Медиа"
+                        }
+                        if !mediaKinds.contains(kind) {
+                            mediaKinds.append(kind)
+                        }
+                    }
+                    records.append(DeletedMessageRecord(
+                        peerId: message.id.peerId.toInt64(),
+                        peerTitle: peerTitle,
+                        authorTitle: authorTitle,
+                        namespace: message.id.namespace.rawValue,
+                        messageId: message.id.id,
+                        timestamp: message.timestamp,
+                        text: String(message.text.prefix(2000)),
+                        mediaKinds: mediaKinds
+                    ))
+                }
+            }
+            if !records.isEmpty {
+                self.wleGramDeletedStore.recordIncoming(records)
+            }
+        }))
+
+        self.wleGramDeletedSignalDisposable.set((context.account.stateManager.deletedMessages
+        |> deliverOn(Queue.mainQueue())).start(next: { [weak self] deletedIds in
+            guard let self = self else {
+                return
+            }
+            let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
+            var keys: [DeletedMessageKey] = []
+            var globalIds: [Int32] = []
+            for deletedId in deletedIds {
+                switch deletedId {
+                case let .global(globalId):
+                    globalIds.append(globalId)
+                case let .messageId(messageId):
+                    keys.append(DeletedMessageKey(peerId: messageId.peerId.toInt64(), namespace: messageId.namespace.rawValue, messageId: messageId.id))
+                }
+            }
+            if !keys.isEmpty {
+                self.wleGramDeletedStore.markDeleted(keys: keys, at: timestamp)
+            }
+            if !globalIds.isEmpty {
+                self.wleGramDeletedStore.markDeletedGlobalIds(globalIds, at: timestamp)
+            }
+        }))
+
         self.termsOfServiceUpdatesDisposable.set((context.account.stateManager.termsOfServiceUpdate
         |> deliverOnMainQueue).start(next: { [weak self] termsOfServiceUpdate in
             guard let strongSelf = self, strongSelf.currentTermsOfServiceUpdate != termsOfServiceUpdate else {
@@ -864,6 +949,8 @@ final class AuthorizedApplicationContext {
         self.loggedOutDisposable.dispose()
         self.inAppNotificationSettingsDisposable.dispose()
         self.notificationMessagesDisposable.dispose()
+        self.wleGramDeletedCacheDisposable.dispose()
+        self.wleGramDeletedSignalDisposable.dispose()
         self.termsOfServiceUpdatesDisposable.dispose()
         self.passcodeLockDisposable.dispose()
         self.passcodeStatusDisposable.dispose()

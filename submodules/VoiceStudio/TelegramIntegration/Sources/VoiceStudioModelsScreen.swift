@@ -14,11 +14,13 @@ import VoiceStudioModelManager
 /// outcome worth reading.
 private struct VoiceStudioModelsState: Equatable {
     var models: [ModelDescriptor]
+    var selectedIdentifier: String?
     var isImporting: Bool
     var statusText: String?
 
     init(models: [ModelDescriptor]) {
         self.models = models
+        self.selectedIdentifier = VoiceStudio.shared.selectedCharacterModelIdentifier
         self.isImporting = false
         self.statusText = nil
     }
@@ -200,7 +202,7 @@ private enum VoiceStudioModelsEntry: ItemListNodeEntry {
             let pairing = descriptor.format == .onnx
                 ? (descriptor.indexFileName != nil ? "index attached" : "no index")
                 : "retrieval index"
-            let isSelected = descriptor.format == .onnx && VoiceStudio.shared.selectedCharacterModelIdentifier == descriptor.identifier
+            let isSelected = descriptor.format == .onnx && arguments.state.selectedIdentifier == descriptor.identifier
             return ItemListCheckboxItem(
                 presentationData: presentationData,
                 systemStyle: .glass,
@@ -248,6 +250,7 @@ private final class VoiceStudioModelsArguments {
     /// Re-read the manager's index, so the list shows what is actually stored.
     private func reload(statusText: String?) {
         self.state.models = VoiceStudio.shared.allModels()
+        self.state.selectedIdentifier = VoiceStudio.shared.selectedCharacterModelIdentifier
         if let statusText = statusText {
             self.state.statusText = statusText
         }

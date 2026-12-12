@@ -627,6 +627,7 @@ swift_library(
         "//submodules/PasscodeCore",
         "//submodules/MTProtoRustEngine:MTProtoRustEngine",
         "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
+        "//submodules/WleGram/DeletedMessages:DeletedMessages",
         "//submodules/VoiceStudio/AudioIO:AudioIO",
     ],
     visibility = [

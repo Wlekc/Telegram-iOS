@@ -14,10 +14,8 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
     case hideTyping(Bool)
     case hideOnline(Bool)
     case hideReads(Bool)
+    case deletedMessages
     case developmentInfo
-    case importConfiguration
-    case exportConfiguration
-    case configurationStatus(String)
 
     var section: ItemListSectionId {
         return 0
@@ -30,10 +28,8 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
         case .hideTyping: return 2
         case .hideOnline: return 3
         case .hideReads: return 4
-        case .developmentInfo: return 5
-        case .importConfiguration: return 6
-        case .exportConfiguration: return 7
-        case .configurationStatus: return 8
+        case .deletedMessages: return 5
+        case .developmentInfo: return 6
         }
     }
 
@@ -77,24 +73,18 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 updated: { arguments.updateHideReads?($0) }
             )
-        case .importConfiguration, .exportConfiguration:
+        case .deletedMessages:
             let arguments = arguments as! WleGramSettingsArguments
-            let importing = self == .importConfiguration
-            return ItemListActionItem(
+            return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
-                title: importing ? "Импортировать настройки из JSON" : "Экспортировать настройки в JSON",
-                kind: .generic, alignment: .center,
+                title: "Удалённые сообщения", label: "",
                 sectionId: self.section, style: .blocks,
-                action: {
-                    if importing { arguments.importConfiguration?() } else { arguments.exportConfiguration?() }
-                }
+                action: { arguments.openDeletedMessages?() }
             )
-        case let .configurationStatus(text):
-            return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
         case .developmentInfo:
             return ItemListTextItem(
                 presentationData: presentationData,
-                text: .plain("Настройки действуют для этого аккаунта. Прочитанные сообщения остаются непрочитанными на этом устройстве и у собеседника, пока скрытие не выключено. Уже отправленные отметки не отменяются. Статус «онлайн» всё равно может показать отправка сообщения, а другие устройства работают независимо."),
+                text: .plain("Настройки действуют для этого аккаунта. Прочитанные сообщения остаются непрочитанными, пока скрытие не выключено; уже отправленные отметки не отменяются. Удалённые сообщения: клиент записывает входящие сообщения, полученные им самим, и показывает те, что потом удалили. Восстановить сообщение, удалённое до получения, нельзя."),
                 sectionId: self.section
             )
         }
@@ -103,17 +93,11 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
 
 private final class WleGramSettingsArguments {
     var openVoiceStudio: (() -> Void)?
+    var openDeletedMessages: (() -> Void)?
     var updateHideTyping: ((Bool) -> Void)?
     var updateHideOnline: ((Bool) -> Void)?
     var updateHideReads: ((Bool) -> Void)?
-    var importConfiguration: (() -> Void)?
-    var exportConfiguration: (() -> Void)?
-    let configurationFiles: WleGramConfigurationFiles
     let updateDisposable = MetaDisposable()
-
-    init(context: AccountContext) {
-        self.configurationFiles = WleGramConfigurationFiles(context: context)
-    }
 
     deinit {
         self.updateDisposable.dispose()
@@ -121,7 +105,7 @@ private final class WleGramSettingsArguments {
 }
 
 public func wleGramSettingsController(context: AccountContext) -> ViewController {
-    let arguments = WleGramSettingsArguments(context: context)
+    let arguments = WleGramSettingsArguments()
     arguments.updateHideTyping = { [weak arguments] value in
         arguments?.updateDisposable.set(updateWleGramAccountSettings(engine: context.engine, { settings in
             var settings = settings
@@ -143,9 +127,9 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
             return settings
         }).start())
     }
-    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(engine: context.engine), arguments.configurationFiles.status.get())
+    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(engine: context.engine))
     |> deliverOnMainQueue
-    |> map { presentationData, settings, status -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
             title: .text("WleGram"),
@@ -155,7 +139,7 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
         )
         let listState = ItemListNodeState(
             presentationData: ItemListPresentationData(presentationData),
-            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .hideReads(settings.hideReads), .developmentInfo, .importConfiguration, .exportConfiguration, .configurationStatus(status)],
+            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .hideReads(settings.hideReads), .deletedMessages, .developmentInfo],
             style: .blocks
         )
         return (controllerState, (listState, arguments))
@@ -166,13 +150,10 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
             VoiceStudio.shared.makeSettingsScreen(context: context)
         )
     }
-    arguments.importConfiguration = { [weak controller, weak arguments] in
-        guard let controller = controller else { return }
-        arguments?.configurationFiles.presentImport(from: controller)
-    }
-    arguments.exportConfiguration = { [weak controller, weak arguments] in
-        guard let controller = controller else { return }
-        arguments?.configurationFiles.presentExport(from: controller)
+    arguments.openDeletedMessages = { [weak controller] in
+        (controller?.navigationController as? NavigationController)?.pushViewController(
+            wleGramDeletedMessagesController(context: context)
+        )
     }
     return controller
 }
