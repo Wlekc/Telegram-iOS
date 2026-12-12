@@ -66,14 +66,15 @@ row in `PeerInfoSettingsItems.swift` (section `.advanced`, id `7`), one `case` i
   what the preview and the send use; the original bytes are kept by the processor but there is no
   UI yet to swap to them after the fact.
 - **PTH / RVC weights.** Those are PyTorch weights and ONNX Runtime cannot execute them. A model
-  in that format needs the conversion in `scripts/convert_rvc.py` (run by the user on their own
-  machine) before it can be imported; the manager rejects other formats as unsupported rather
-  than pretending otherwise.
+  in that format needs converting first: the `Wlekc/-` repository runs
+  `.github/workflows/convert.yml` (dispatched through its Telegram bot) to produce an `.onnx`
+  that can be imported; the manager rejects other formats as unsupported rather than pretending
+  otherwise.
 
 ## Testing
 
 The DSP, the codec round-trip, the model gates, the profile resolution and the processor contract
-are all host tests (`swift_test`), which run on the CI macOS runner without a device:
+are all host tests (`swift_test`), which run on macOS without a device:
 
 ```
 ./build-input/bazel-9.2.0-darwin-arm64 test //submodules/VoiceStudio/Processing:ProcessingTests
