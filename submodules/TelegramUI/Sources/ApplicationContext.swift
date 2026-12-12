@@ -570,7 +570,7 @@ final class AuthorizedApplicationContext {
                         peerId: message.id.peerId.toInt64(),
                         peerTitle: peerTitle,
                         authorTitle: authorTitle,
-                        namespace: message.id.namespace.rawValue,
+                        namespace: message.id.namespace,
                         messageId: message.id.id,
                         timestamp: message.timestamp,
                         text: String(message.text.prefix(2000)),
@@ -596,7 +596,7 @@ final class AuthorizedApplicationContext {
                 case let .global(globalId):
                     globalIds.append(globalId)
                 case let .messageId(messageId):
-                    keys.append(DeletedMessageKey(peerId: messageId.peerId.toInt64(), namespace: messageId.namespace.rawValue, messageId: messageId.id))
+                    keys.append(DeletedMessageKey(peerId: messageId.peerId.toInt64(), namespace: messageId.namespace, messageId: messageId.id))
                 }
             }
             if !keys.isEmpty {
