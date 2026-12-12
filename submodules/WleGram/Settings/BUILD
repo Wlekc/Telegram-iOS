@@ -19,6 +19,7 @@ swift_library(
         "//submodules/TelegramPresentationData",
         "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
         "//submodules/WleGram/DeletedMessages:DeletedMessages",
+        "//submodules/WleGram/Plugins:Plugins",
     ],
     visibility = ["//visibility:public"],
 )

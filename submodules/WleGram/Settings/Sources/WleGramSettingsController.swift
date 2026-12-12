@@ -15,6 +15,7 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
     case hideOnline(Bool)
     case hideReads(Bool)
     case deletedMessages
+    case plugins
     case developmentInfo
 
     var section: ItemListSectionId {
@@ -29,7 +30,8 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
         case .hideOnline: return 3
         case .hideReads: return 4
         case .deletedMessages: return 5
-        case .developmentInfo: return 6
+        case .plugins: return 6
+        case .developmentInfo: return 7
         }
     }
 
@@ -81,6 +83,14 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 action: { arguments.openDeletedMessages?() }
             )
+        case .plugins:
+            let arguments = arguments as! WleGramSettingsArguments
+            return ItemListDisclosureItem(
+                presentationData: presentationData, systemStyle: .glass,
+                title: "Плагины", label: "",
+                sectionId: self.section, style: .blocks,
+                action: { arguments.openPlugins?() }
+            )
         case .developmentInfo:
             return ItemListTextItem(
                 presentationData: presentationData,
@@ -94,6 +104,7 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
 private final class WleGramSettingsArguments {
     var openVoiceStudio: (() -> Void)?
     var openDeletedMessages: (() -> Void)?
+    var openPlugins: (() -> Void)?
     var updateHideTyping: ((Bool) -> Void)?
     var updateHideOnline: ((Bool) -> Void)?
     var updateHideReads: ((Bool) -> Void)?
@@ -139,7 +150,7 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
         )
         let listState = ItemListNodeState(
             presentationData: ItemListPresentationData(presentationData),
-            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .hideReads(settings.hideReads), .deletedMessages, .developmentInfo],
+            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .hideReads(settings.hideReads), .deletedMessages, .plugins, .developmentInfo],
             style: .blocks
         )
         return (controllerState, (listState, arguments))
@@ -153,6 +164,11 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
     arguments.openDeletedMessages = { [weak controller] in
         (controller?.navigationController as? NavigationController)?.pushViewController(
             wleGramDeletedMessagesController(context: context)
+        )
+    }
+    arguments.openPlugins = { [weak controller] in
+        (controller?.navigationController as? NavigationController)?.pushViewController(
+            wleGramPluginsController(context: context)
         )
     }
     return controller
