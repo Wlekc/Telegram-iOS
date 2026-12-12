@@ -47,6 +47,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import torch
+
 
 def fail(message: str) -> "NoReturn":
     print(f"error: {message}", file=sys.stderr)
