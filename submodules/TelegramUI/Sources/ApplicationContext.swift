@@ -6,6 +6,10 @@ import TelegramUIPreferences
 import SwiftSignalKit
 import TelegramCore
 import WleGramDeletedMessages
+import WleGramPlugins
+import os
+
+private let wleGramPluginLog = Logger(subsystem: "WleGram", category: "Plugins")
 import Display
 import LegacyComponents
 import DeviceAccess
@@ -118,6 +122,8 @@ final class AuthorizedApplicationContext {
     private let inAppNotificationSettingsDisposable = MetaDisposable()
     private let notificationMessagesDisposable = MetaDisposable()
     private let wleGramDeletedStore: DeletedMessageStore
+    private let wleGramPluginStore: PluginStore
+    private let wleGramPluginRuntime = PluginRuntime()
     private let wleGramDeletedCacheDisposable = MetaDisposable()
     private let wleGramDeletedSignalDisposable = MetaDisposable()
     private let termsOfServiceUpdatesDisposable = MetaDisposable()
@@ -171,6 +177,7 @@ final class AuthorizedApplicationContext {
         self.lockedCoveringView = LockedWindowCoveringView(theme: presentationData.theme)
         
         self.wleGramDeletedStore = DeletedMessageStore(directory: URL(fileURLWithPath: context.account.basePath).appendingPathComponent("wlegram", isDirectory: true))
+        self.wleGramPluginStore = PluginStore(directory: URL(fileURLWithPath: context.account.basePath).appendingPathComponent("wlegram", isDirectory: true).appendingPathComponent("plugins", isDirectory: true))
         self.context = context
 
         self.showCallsTab = showCallsTab
@@ -580,6 +587,7 @@ final class AuthorizedApplicationContext {
             }
             if !records.isEmpty {
                 self.wleGramDeletedStore.recordIncoming(records)
+                self.dispatchWleGramPluginEvent(.messageNew)
             }
         }))
 
@@ -604,6 +612,9 @@ final class AuthorizedApplicationContext {
             }
             if !globalIds.isEmpty {
                 self.wleGramDeletedStore.markDeletedGlobalIds(globalIds, at: timestamp)
+            }
+            if !keys.isEmpty || !globalIds.isEmpty {
+                self.dispatchWleGramPluginEvent(.messageDeleted)
             }
         }))
 
@@ -941,6 +952,17 @@ final class AuthorizedApplicationContext {
         }
     }
     
+    private func dispatchWleGramPluginEvent(_ event: PluginEvent) {
+        try? self.wleGramPluginRuntime.replace(files: self.wleGramPluginStore.pluginURLs(), onError: { file, error in
+            wleGramPluginLog.error("plugin load failed \(file.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+        })
+        try? self.wleGramPluginRuntime.dispatch(event, handler: { name, action in
+            wleGramPluginLog.info("\(name, privacy: .public): \(action.text, privacy: .public)")
+        }, onError: { name, error in
+            wleGramPluginLog.error("plugin \(name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        })
+    }
+
     deinit {
         self.context.account.postbox.clearCaches()
         self.showNewsTabDisposable?.dispose()

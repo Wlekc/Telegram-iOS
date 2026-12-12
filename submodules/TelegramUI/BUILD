@@ -628,6 +628,7 @@ swift_library(
         "//submodules/MTProtoRustEngine:MTProtoRustEngine",
         "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
         "//submodules/WleGram/DeletedMessages:DeletedMessages",
+        "//submodules/WleGram/Plugins:Plugins",
         "//submodules/VoiceStudio/AudioIO:AudioIO",
     ],
     visibility = [
