@@ -852,7 +852,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     imageNode.removeFromSupernode()
                     node.imageNode = nil
                 }
-                if let message = arguments.message {
+                if arguments.message != nil {
                     node.imageNode?.captureProtected = false
                 }
                 
