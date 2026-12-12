@@ -82,6 +82,9 @@ def load_synth(rvc_root: Path, config_path: Path, checkpoint_path: Path):
     SynthesizerTrn = import_from_rvc_root(
         rvc_root,
         [
+            ("infer.module.models", "SynthesizerTrnMs768NSFsid"),
+            ("infer.module.models", "SynthesizerTrnMs256NSFsid"),
+            ("infer.lib.infer_pack.models_onnx", "SynthesizerTrnMsNSFsidM"),
             ("infer.vc.modules", "SynthesizerTrn"),
             ("vc_modules", "SynthesizerTrn"),
             ("models", "SynthesizerTrn"),
@@ -143,6 +146,7 @@ def load_hubert(rvc_root: Path, hubert_path: Path | None):
     import torch
 
     loader = None
+    errors = []
     for module_name, attribute in [
         ("infer.hubert", "load_hubert"),
         ("infer_hubert", "load_hubert"),
@@ -153,7 +157,8 @@ def load_hubert(rvc_root: Path, hubert_path: Path | None):
             module = __import__(module_name, fromlist=[attribute])
             loader = getattr(module, attribute)
             break
-        except Exception:
+        except Exception as exc:
+            errors.append(f"{module_name}.{attribute}: {type(exc).__name__}: {exc}")
             continue
 
     if loader is not None and hubert_path is not None:
@@ -164,27 +169,52 @@ def load_hubert(rvc_root: Path, hubert_path: Path | None):
         hubert.eval()
         return hubert
 
+    # Current RVC main: infer.hubert.load_hubert_model(device) loads the local
+    # assets/hubert_base Transformers directory (the workflow places it there).
+    try:
+        sys.path.insert(0, str(rvc_root))
+        hubert_module = __import__("infer.hubert", fromlist=["load_hubert_model"])
+        if hasattr(hubert_module, "load_hubert_model"):
+            return hubert_module.load_hubert_model(torch.device("cpu"))
+        errors.append("infer.hubert has no load_hubert_model")
+    except Exception as exc:
+        errors.append(f"infer.hubert.load_hubert_model: {type(exc).__name__}: {exc}")
+
     # Older RVC (infer.lib.jit.get_hubert): fairseq model via load_model_ensemble_and_task,
     # with encoder.extract_features monkey-patched by that module.
     try:
         sys.path.insert(0, str(rvc_root))
         _get_hubert = __import__("infer.lib.jit.get_hubert", fromlist=["get_hubert_model"])
         return _get_hubert.get_hubert_model(str(hubert_path), torch.device("cpu"))
-    except Exception:
-        pass
+    except Exception as exc:
+        errors.append(f"infer.lib.jit.get_hubert: {type(exc).__name__}: {exc}")
 
     # Fallback: fairseq's hubert_base checkpoint, the same weights RVC ships as hubert_base.pt.
     try:
         import fairseq  # noqa: F401
-    except Exception:
-        fail("no HuBERT loader found in the RVC checkout and fairseq is not installed; "
-             "pass --hubert-model inside an RVC checkout (see --rvc-root)")
+    except Exception as exc:
+        errors.append(f"import fairseq: {type(exc).__name__}: {exc}")
+        fail("no HuBERT loader worked; pass --hubert-model inside an RVC checkout "
+             "(see --rvc-root). Errors:\n  " + "\n  ".join(errors))
     if hubert_path is None:
         fail("pass --hubert-model (hubert_base.pt) or use an RVC checkout with infer.hubert")
-    fail(
-        "fairseq is installed but this script does not guess its checkpoint API across "
-        "versions; re-run with --rvc-root pointing at the RVC checkout so its own loader is used"
+    # fairseq itself is importable: load the checkpoint with its stable public API.
+    from fairseq import checkpoint_utils
+    models, _, task = checkpoint_utils.load_model_ensemble_and_task(
+        [str(hubert_path)], suffix=""
     )
+    hubert = models[0].eval()
+    encoder = getattr(hubert, "encoder", None)
+    if encoder is not None:
+        try:
+            import importlib
+            _jit = importlib.import_module("infer.lib.jit.get_hubert")
+            hubert = _jit.get_hubert_model(str(hubert_path), torch.device("cpu"))
+        except Exception as exc:
+            errors.append(f"patch encoder: {type(exc).__name__}: {exc}")
+            print("warning: could not apply RVC's encoder patch ("
+                  + "; ".join(errors) + "); using the plain fairseq encoder")
+    return hubert
 
 
 def load_rmvpe(rvc_root: Path, rmvpe_path: Path | None):
@@ -198,7 +228,11 @@ def load_rmvpe(rvc_root: Path, rmvpe_path: Path | None):
         [("infer.rmvpe", "RMVPE"), ("infer.lib.rmvpe", "RMVPE"), ("rmvpe", "RMVPE")],
         "RMVPE",
     )
-    model = RMVPE()
+    try:
+        model = RMVPE()
+    except TypeError:
+        # Newer RVC: RMVPE(model_path, is_half, device) loads the weights itself.
+        return RMVPE(str(rmvpe_path), False, "cpu")
     checkpoint = torch.load(str(rmvpe_path), map_location="cpu", weights_only=False)
     state = checkpoint.get("model", checkpoint) if isinstance(checkpoint, dict) else checkpoint
     model.load_state_dict(state)
@@ -401,7 +435,19 @@ def build_pipeline(args) -> RVCOnnxPipeline:
     )
     hubert_layer = int(args.hubert_layer)
 
+    extract_hubert_features = None
+    try:
+        sys.path.insert(0, str(rvc_root))
+        _hubert_module = __import__("infer.hubert", fromlist=["extract_hubert_features"])
+        extract_hubert_features = getattr(_hubert_module, "extract_hubert_features", None)
+    except Exception:
+        extract_hubert_features = None
+
     def hubert_features(audio_16k, layer):
+        # Current RVC (Transformers HuBERT): the checkout's own extractor returns the
+        # v2 representation directly; the layer argument is baked into that helper.
+        if extract_hubert_features is not None and not hasattr(getattr(hubert, "model", hubert), "extract_features"):
+            return extract_hubert_features(hubert, audio_16k, "v2")
         # Older RVC: the patched encoder carries extract_features(x, padding_mask, tgt_layer).
         encoder = getattr(hubert, "encoder", None)
         if encoder is not None and hasattr(encoder, "extract_features") and "tgt_layer" in inspect.signature(encoder.extract_features).parameters:
