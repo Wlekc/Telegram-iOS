@@ -106,6 +106,8 @@ def load_synth(rvc_root: Path, config_path: Path, checkpoint_path: Path):
         if key in model_config:
             kwargs[key] = model_config[key]
 
+    # Current RVC forwards **kwargs to the generator, which requires is_half explicitly.
+    kwargs.setdefault("is_half", False)
     synth = SynthesizerTrn(**kwargs)
     checkpoint = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
     state = checkpoint.get("model", checkpoint) if isinstance(checkpoint, dict) else checkpoint
