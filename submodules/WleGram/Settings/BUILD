@@ -11,6 +11,7 @@ swift_library(
         "//submodules/ItemListUI",
         "//submodules/PresentationDataUtils",
         "//submodules/SSignalKit/SwiftSignalKit",
+        "//submodules/TelegramCore",
         "//submodules/TelegramPresentationData",
         "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
     ],

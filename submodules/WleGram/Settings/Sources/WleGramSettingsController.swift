@@ -5,11 +5,13 @@ import ItemListUI
 import PresentationDataUtils
 import SwiftSignalKit
 import TelegramPresentationData
+import TelegramCore
 import VoiceStudioTelegramIntegration
 
-private enum WleGramSettingsEntry: Int64, ItemListNodeEntry {
+private enum WleGramSettingsEntry: ItemListNodeEntry {
     case header
     case voiceStudio
+    case hideTyping(Bool)
     case developmentInfo
 
     var section: ItemListSectionId {
@@ -17,11 +19,16 @@ private enum WleGramSettingsEntry: Int64, ItemListNodeEntry {
     }
 
     var stableId: Int64 {
-        return self.rawValue
+        switch self {
+        case .header: return 0
+        case .voiceStudio: return 1
+        case .hideTyping: return 2
+        case .developmentInfo: return 3
+        }
     }
 
     static func < (lhs: WleGramSettingsEntry, rhs: WleGramSettingsEntry) -> Bool {
-        return lhs.rawValue < rhs.rawValue
+        return lhs.stableId < rhs.stableId
     }
 
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
@@ -36,10 +43,18 @@ private enum WleGramSettingsEntry: Int64, ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 action: { arguments.openVoiceStudio?() }
             )
+        case let .hideTyping(value):
+            let arguments = arguments as! WleGramSettingsArguments
+            return ItemListSwitchItem(
+                presentationData: presentationData, systemStyle: .glass,
+                title: "Скрывать «печатает» и запись", value: value,
+                sectionId: self.section, style: .blocks,
+                updated: { arguments.updateHideTyping?($0) }
+            )
         case .developmentInfo:
             return ItemListTextItem(
                 presentationData: presentationData,
-                text: .plain("Здесь собраны функции WleGram. Режим «Призрак», плагины и автоматизация находятся в разработке и пока не включены."),
+                text: .plain("Скрытие активности действует для этого аккаунта: набор текста, запись и загрузка медиа. Уже отправленные действия не отменяются мгновенно. Скрытие прочтения и онлайна, плагины и автоматизация ещё не подключены."),
                 sectionId: self.section
             )
         }
@@ -48,13 +63,26 @@ private enum WleGramSettingsEntry: Int64, ItemListNodeEntry {
 
 private final class WleGramSettingsArguments {
     var openVoiceStudio: (() -> Void)?
+    var updateHideTyping: ((Bool) -> Void)?
+    let updateDisposable = MetaDisposable()
+
+    deinit {
+        self.updateDisposable.dispose()
+    }
 }
 
 public func wleGramSettingsController(context: AccountContext) -> ViewController {
     let arguments = WleGramSettingsArguments()
-    let signal = context.sharedContext.presentationData
+    arguments.updateHideTyping = { [weak arguments] value in
+        arguments?.updateDisposable.set(updateWleGramAccountSettings(postbox: context.account.postbox, { settings in
+            var settings = settings
+            settings.hideTyping = value
+            return settings
+        }).start())
+    }
+    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(postbox: context.account.postbox))
     |> deliverOnMainQueue
-    |> map { presentationData -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, settings -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let controllerState = ItemListControllerState(
             presentationData: ItemListPresentationData(presentationData),
             title: .text("WleGram"),
@@ -64,7 +92,7 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
         )
         let listState = ItemListNodeState(
             presentationData: ItemListPresentationData(presentationData),
-            entries: [WleGramSettingsEntry.header, .voiceStudio, .developmentInfo],
+            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .developmentInfo],
             style: .blocks
         )
         return (controllerState, (listState, arguments))

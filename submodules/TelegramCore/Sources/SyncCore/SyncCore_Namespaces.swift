@@ -362,6 +362,7 @@ private enum PreferencesKeyValues: Int32 {
     case pendingSyncReferences = 55
     case aiComposeChatStyle = 56
     case pendingEphemeralSendPeers = 57
+    case wleGramSettings = 58
 }
 
 public func applicationSpecificPreferencesKey(_ value: Int32) -> ValueBoxKey {
@@ -377,6 +378,11 @@ public func applicationSpecificSharedDataKey(_ value: Int32) -> ValueBoxKey {
 }
 
 public struct PreferencesKeys {
+    public static let wleGramSettings: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.wleGramSettings.rawValue)
+        return key
+    }()
     public static let globalNotifications: ValueBoxKey = {
         let key = ValueBoxKey(length: 4)
         key.setInt32(0, value: PreferencesKeyValues.globalNotifications.rawValue)

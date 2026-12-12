@@ -1,0 +1,46 @@
+import Foundation
+import Postbox
+import SwiftSignalKit
+
+public struct WleGramAccountSettings: Codable, Equatable {
+    public var hideTyping: Bool
+    public var excludedChatIds: [Int64]
+
+    public static let defaultSettings = WleGramAccountSettings(hideTyping: false, excludedChatIds: [])
+
+    public init(hideTyping: Bool, excludedChatIds: [Int64]) {
+        self.hideTyping = hideTyping
+        self.excludedChatIds = excludedChatIds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case hideTyping
+        case excludedChatIds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.hideTyping = try container.decodeIfPresent(Bool.self, forKey: .hideTyping) ?? false
+        self.excludedChatIds = try container.decodeIfPresent([Int64].self, forKey: .excludedChatIds) ?? []
+    }
+
+    public func suppressesTyping(in peerId: PeerId) -> Bool {
+        return self.hideTyping && !self.excludedChatIds.contains(peerId.toInt64())
+    }
+}
+
+public func wleGramAccountSettings(postbox: Postbox) -> Signal<WleGramAccountSettings, NoError> {
+    return postbox.preferencesView(keys: [PreferencesKeys.wleGramSettings])
+    |> map { view in
+        return view.values[PreferencesKeys.wleGramSettings]?.get(WleGramAccountSettings.self) ?? .defaultSettings
+    }
+    |> distinctUntilChanged
+}
+
+public func updateWleGramAccountSettings(postbox: Postbox, _ update: @escaping (WleGramAccountSettings) -> WleGramAccountSettings) -> Signal<Void, NoError> {
+    return postbox.transaction { transaction in
+        transaction.updatePreferencesEntry(key: PreferencesKeys.wleGramSettings, { entry in
+            return PreferencesEntry(update(entry?.get(WleGramAccountSettings.self) ?? .defaultSettings))
+        })
+    }
+}
