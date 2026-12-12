@@ -1,0 +1,18 @@
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+
+swift_library(
+    name = "Settings",
+    module_name = "WleGramSettings",
+    srcs = glob(["Sources/**/*.swift"]),
+    copts = ["-warnings-as-errors"],
+    deps = [
+        "//submodules/AccountContext:AccountContext",
+        "//submodules/Display",
+        "//submodules/ItemListUI",
+        "//submodules/PresentationDataUtils",
+        "//submodules/SSignalKit/SwiftSignalKit",
+        "//submodules/TelegramPresentationData",
+        "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
+    ],
+    visibility = ["//visibility:public"],
+)

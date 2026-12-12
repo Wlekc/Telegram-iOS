@@ -203,6 +203,7 @@ enum PeerInfoSettingsSection {
     case ton
     case wallet
     case voiceStudio
+    case wleGram
 }
 
 enum PeerInfoReportType {

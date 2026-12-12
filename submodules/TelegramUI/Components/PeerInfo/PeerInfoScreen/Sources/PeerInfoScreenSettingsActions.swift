@@ -19,6 +19,7 @@ import InstantPageCache
 import WalletContext
 import UndoUI
 import VoiceStudioTelegramIntegration
+import WleGramSettings
 
 extension PeerInfoScreenNode {
     func openSettings(section: PeerInfoSettingsSection) {
@@ -337,6 +338,8 @@ extension PeerInfoScreenNode {
             push(self.context.sharedContext.makeWalletScreen(context: self.context))
         case .voiceStudio:
             push(VoiceStudio.shared.makeSettingsScreen(context: self.context))
+        case .wleGram:
+            push(wleGramSettingsController(context: self.context))
         }
     }
 

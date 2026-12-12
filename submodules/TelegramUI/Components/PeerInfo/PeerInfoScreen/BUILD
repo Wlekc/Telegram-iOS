@@ -192,6 +192,7 @@ swift_library(
         "//submodules/TelegramUI/Components/HorizontalTabsComponent",
         "//submodules/TelegramUI/Components/PeerInfo/AccountPeerContextItem",
         "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
+        "//submodules/WleGram/Settings:Settings",
     ],
     visibility = [
         "//visibility:public",
