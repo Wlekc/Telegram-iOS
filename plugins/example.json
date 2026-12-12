@@ -1,0 +1,9 @@
+{
+  "name": "event-log-example",
+  "version": 1,
+  "author": "WleGram",
+  "enabled": true,
+  "priority": 0,
+  "events": ["message_new", "message_edited", "message_deleted"],
+  "actions": [{"type": "log", "text": "Message event received"}]
+}
