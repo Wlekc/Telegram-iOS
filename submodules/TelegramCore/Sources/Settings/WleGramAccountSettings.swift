@@ -60,3 +60,11 @@ public func updateWleGramAccountSettings(postbox: Postbox, _ update: @escaping (
         })
     }
 }
+
+public func wleGramAccountSettings(engine: TelegramEngine) -> Signal<WleGramAccountSettings, NoError> {
+    return wleGramAccountSettings(postbox: engine.account.postbox)
+}
+
+public func updateWleGramAccountSettings(engine: TelegramEngine, _ update: @escaping (WleGramAccountSettings) -> WleGramAccountSettings) -> Signal<Void, NoError> {
+    return updateWleGramAccountSettings(postbox: engine.account.postbox, update)
+}

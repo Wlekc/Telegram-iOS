@@ -123,27 +123,27 @@ private final class WleGramSettingsArguments {
 public func wleGramSettingsController(context: AccountContext) -> ViewController {
     let arguments = WleGramSettingsArguments(context: context)
     arguments.updateHideTyping = { [weak arguments] value in
-        arguments?.updateDisposable.set(updateWleGramAccountSettings(postbox: context.account.postbox, { settings in
+        arguments?.updateDisposable.set(updateWleGramAccountSettings(engine: context.engine, { settings in
             var settings = settings
             settings.hideTyping = value
             return settings
         }).start())
     }
     arguments.updateHideOnline = { [weak arguments] value in
-        arguments?.updateDisposable.set(updateWleGramAccountSettings(postbox: context.account.postbox, { settings in
+        arguments?.updateDisposable.set(updateWleGramAccountSettings(engine: context.engine, { settings in
             var settings = settings
             settings.hideOnline = value
             return settings
         }).start())
     }
     arguments.updateHideReads = { [weak arguments] value in
-        arguments?.updateDisposable.set(updateWleGramAccountSettings(postbox: context.account.postbox, { settings in
+        arguments?.updateDisposable.set(updateWleGramAccountSettings(engine: context.engine, { settings in
             var settings = settings
             settings.hideReads = value
             return settings
         }).start())
     }
-    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(postbox: context.account.postbox), arguments.configurationFiles.status.get())
+    let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(engine: context.engine), arguments.configurationFiles.status.get())
     |> deliverOnMainQueue
     |> map { presentationData, settings, status -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let controllerState = ItemListControllerState(

@@ -37,7 +37,7 @@ final class WleGramConfigurationFiles: NSObject, UIDocumentPickerDelegate {
         guard !self.isBusy else { return }
         self.isBusy = true
         self.status.set("Подготовка конфига…")
-        self.disposable.set((wleGramAccountSettings(postbox: self.context.account.postbox)
+        self.disposable.set((wleGramAccountSettings(engine: self.context.engine)
         |> take(1)
         |> deliverOnMainQueue).start(next: { [weak self, weak controller] settings in
             guard let self = self else { return }
@@ -91,7 +91,7 @@ final class WleGramConfigurationFiles: NSObject, UIDocumentPickerDelegate {
                 guard let self = self else { return }
                 switch result {
                 case let .success(settings):
-                    self.disposable.set((updateWleGramAccountSettings(postbox: self.context.account.postbox, { _ in settings })
+                    self.disposable.set((updateWleGramAccountSettings(engine: self.context.engine, { _ in settings })
                     |> deliverOnMainQueue).start(completed: { [weak self] in
                         self?.finish("Настройки «Призрака» импортированы для текущего аккаунта.")
                     }))
