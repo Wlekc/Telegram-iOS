@@ -106,8 +106,14 @@ def load_synth(rvc_root: Path, config_path: Path, checkpoint_path: Path):
         if key in model_config:
             kwargs[key] = model_config[key]
 
-    # Current RVC forwards **kwargs to the generator, which requires is_half explicitly.
-    kwargs.setdefault("is_half", False)
+    # Current/older RVC forwards **kwargs to the generator, which requires is_half
+    # explicitly; the older synthesizer also takes a version argument.
+    _params = inspect.signature(SynthesizerTrn.__init__).parameters
+    _accepts_kwargs = any(param.kind == inspect.Parameter.VAR_KEYWORD for param in _params.values())
+    if _accepts_kwargs or "is_half" in _params:
+        kwargs.setdefault("is_half", False)
+    if _accepts_kwargs or "version" in _params:
+        kwargs.setdefault("version", "v2")
     synth = SynthesizerTrn(**kwargs)
     checkpoint = torch.load(str(checkpoint_path), map_location="cpu", weights_only=False)
     state = checkpoint.get("model", checkpoint) if isinstance(checkpoint, dict) else checkpoint
@@ -148,6 +154,15 @@ def load_hubert(rvc_root: Path, hubert_path: Path | None):
         hubert.eval()
         return hubert
 
+    # Older RVC (infer.lib.jit.get_hubert): fairseq model via load_model_ensemble_and_task,
+    # with encoder.extract_features monkey-patched by that module.
+    try:
+        sys.path.insert(0, str(rvc_root))
+        _get_hubert = __import__("infer.lib.jit.get_hubert", fromlist=["get_hubert_model"])
+        return _get_hubert.get_hubert_model(str(hubert_path), torch.device("cpu"))
+    except Exception:
+        pass
+
     # Fallback: fairseq's hubert_base checkpoint, the same weights RVC ships as hubert_base.pt.
     try:
         import fairseq  # noqa: F401
@@ -170,7 +185,7 @@ def load_rmvpe(rvc_root: Path, rmvpe_path: Path | None):
 
     RMVPE = import_from_rvc_root(
         rvc_root,
-        [("infer.rmvpe", "RMVPE"), ("rmvpe", "RMVPE")],
+        [("infer.rmvpe", "RMVPE"), ("infer.lib.rmvpe", "RMVPE"), ("rmvpe", "RMVPE")],
         "RMVPE",
     )
     model = RMVPE()
@@ -250,7 +265,27 @@ class RVCOnnxPipeline(torch.nn.Module):
         """Return (f0 fine [1,T], f0 coarse [1,T]) at 16 kHz frame rate, transposed."""
         import torch
 
-        if self.rmvpe is not None:
+        if self.rmvpe is not None and hasattr(self.rmvpe, "mel_extractor") and hasattr(self.rmvpe, "model"):
+            # Traceable path for the RVC RMVPE wrapper: mel extraction and the deep
+            # salience network are torch modules, and the cents decode below is plain
+            # tensor ops (argmax/gather), so the exported graph keeps real pitch instead
+            # of the wrapper's numpy post-processing.
+            mel = self.rmvpe.mel_extractor(audio_16k, center=True)
+            salience = self.rmvpe.model(mel.float())
+            if salience.dim() == 3:
+                salience = salience[0]
+            padded = torch.nn.functional.pad(salience, (4, 4))
+            centers = padded.argmax(dim=-1)
+            offsets = torch.arange(-4, 5, device=salience.device)
+            window_index = (centers.unsqueeze(-1) + offsets).clamp(min=0, max=padded.shape[-1] - 1)
+            window = torch.gather(padded, 1, window_index)
+            cents_table = 1997.3794084376191 + 20.0 * torch.arange(padded.shape[-1], device=salience.device, dtype=torch.float32)
+            window_cents = torch.gather(cents_table.unsqueeze(0).expand_as(padded), 1, window_index)
+            weighted = (window * window_cents).sum(dim=-1) / window.sum(dim=-1).clamp(min=1e-9)
+            f0_frames = 10.0 * torch.pow(2.0, weighted / 1200.0)
+            strongest = salience.amax(dim=-1)
+            f0 = torch.where(strongest > 0.03, f0_frames, torch.zeros_like(f0_frames)).unsqueeze(0)
+        elif self.rmvpe is not None:
             result = self.rmvpe.infer_from_audio(audio_16k.squeeze(0), 0.03) \
                 if hasattr(self.rmvpe, "infer_from_audio") else self.rmvpe(audio_16k)
             if isinstance(result, (tuple, list)):
@@ -357,6 +392,15 @@ def build_pipeline(args) -> RVCOnnxPipeline:
     hubert_layer = int(args.hubert_layer)
 
     def hubert_features(audio_16k, layer):
+        # Older RVC: the patched encoder carries extract_features(x, padding_mask, tgt_layer).
+        encoder = getattr(hubert, "encoder", None)
+        if encoder is not None and hasattr(encoder, "extract_features") and "tgt_layer" in inspect.signature(encoder.extract_features).parameters:
+            result = encoder.extract_features(audio_16k, padding_mask=None, tgt_layer=layer)
+            if isinstance(result, (tuple, list)):
+                result = result[0]
+            if isinstance(result, (list, tuple)):
+                return result[-1]
+            return result
         # RVC's own loader returns a model whose extract_features yields hidden states;
         # plain fairseq returns a tuple. Support both shapes without guessing further.
         model = getattr(hubert, "model", hubert)
