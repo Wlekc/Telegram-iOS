@@ -122,9 +122,15 @@ def load_synth(rvc_root: Path, config_path: Path, checkpoint_path: Path):
     else:
         state = checkpoint
     missing, unexpected = synth.load_state_dict(state, strict=False)
+    # enc_q (posterior encoder) exists only for training; inference never runs it, so a
+    # real-world checkpoint legitimately omits it. Anything else missing means the config
+    # does not belong to this checkpoint.
+    missing_required = [key for key in missing if not key.startswith("enc_q.")]
+    if missing_required:
+        fail(f"checkpoint is missing {len(missing_required)} tensors "
+             f"(first: {missing_required[0]}); the config probably does not belong to this checkpoint")
     if missing:
-        fail(f"checkpoint is missing {len(missing)} tensors (first: {missing[0]}); "
-             "the config probably does not belong to this checkpoint")
+        print(f"note: {len(missing)} training-only tensors absent (enc_q posterior encoder), ignored")
     if unexpected:
         fail(f"checkpoint has {len(unexpected)} unexpected tensors (first: {unexpected[0]}); "
              "the config probably does not belong to this checkpoint")
