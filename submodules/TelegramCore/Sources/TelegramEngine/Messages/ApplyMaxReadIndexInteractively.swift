@@ -38,6 +38,9 @@ func _internal_applyMaxReadMessageIdInteractively(postbox: Postbox, stateManager
         guard peerKeepsReadState(transaction.getPeer(messageId.peerId)) else {
             return false
         }
+        guard !wleGramAccountSettings(in: transaction).suppressesReads(in: messageId.peerId) else {
+            return false
+        }
         let index = transaction.getMessage(messageId)?.index ?? MessageIndex(id: messageId, timestamp: 0)
         _internal_applyMaxReadIndexInteractively(transaction: transaction, stateManager: stateManager, index: index)
         return true
@@ -48,6 +51,11 @@ func _internal_applyMaxReadIndexInteractively(transaction: Transaction, stateMan
     // A channel the account is not a member of has no read state on the server
     // (NonMemberChannelReadState.swift): nothing moves locally and no push is queued.
     guard peerKeepsReadState(transaction.getPeer(index.id.peerId)) else {
+        return
+    }
+    // WleGram ghost mode leaves both local and server read markers untouched, so no
+    // read-state push is queued. Server-originated read states still apply through sync.
+    guard !wleGramAccountSettings(in: transaction).suppressesReads(in: index.id.peerId) else {
         return
     }
     let messageIds = transaction.applyInteractiveReadMaxIndex(index)
@@ -228,6 +236,10 @@ func _internal_toggleForumThreadUnreadMarkInteractively(transaction: Transaction
     }
     
     let setToValue = setToValue ?? !(data.incomingUnreadCount != 0 || data.isMarkedUnread)
+
+    guard setToValue || !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) else {
+        return
+    }
     
     if setToValue {
         data.isMarkedUnread = true
@@ -273,6 +285,9 @@ func _internal_markForumThreadAsReadInteractively(transaction: Transaction, netw
     guard let messageIndex = transaction.getMessageHistoryThreadTopMessage(peerId: peerId, threadId: threadId, namespaces: Set([Namespaces.Message.Cloud])) else {
         return
     }
+    guard !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) else {
+        return
+    }
     if data.incomingUnreadCount != 0 {
         data.incomingUnreadCount = 0
         data.isMarkedUnread = false
@@ -303,6 +318,9 @@ func _internal_togglePeerUnreadMarkInteractively(transaction: Transaction, netwo
     }
     
     if peer.isForumOrMonoForum, !displayAsRegularChat {
+        guard !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) else {
+            return
+        }
         for item in transaction.getMessageHistoryThreadIndex(peerId: peerId, limit: 20) {
             guard var data = transaction.getMessageHistoryThreadInfo(peerId: peerId, threadId: item.threadId)?.data.get(MessageHistoryThreadData.self) else {
                 continue
@@ -345,8 +363,10 @@ func _internal_togglePeerUnreadMarkInteractively(transaction: Transaction, netwo
         
 if hasUnread {
             if setToValue == nil || !(setToValue!) {
-                _internal_readPeerHistoryToTopInteractively(transaction: transaction, peer: peer, principalNamespace: principalNamespace)
-                viewTracker.updateMarkAllMentionsSeen(peerId: peerId, threadId: nil)
+                if !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) {
+                    _internal_readPeerHistoryToTopInteractively(transaction: transaction, peer: peer, principalNamespace: principalNamespace)
+                    viewTracker.updateMarkAllMentionsSeen(peerId: peerId, threadId: nil)
+                }
             }
         } else {
             if setToValue == nil || setToValue! {
@@ -365,6 +385,9 @@ if hasUnread {
 /// it still unread (the push's `updateReadChannelInbox` with `still_unread_count`, or the validation that follows,
 /// since the local count no longer matched), so the chat returned to the list unread a moment after it left.
 func _internal_readPeerHistoryToTopInteractively(transaction: Transaction, peer: Peer, principalNamespace: MessageId.Namespace) {
+    guard !wleGramAccountSettings(in: transaction).suppressesReads(in: peer.id) else {
+        return
+    }
     guard let topIndex = transaction.getTopPeerMessageIndex(peerId: peer.id) else {
         transaction.applyMarkUnread(peerId: peer.id, namespace: principalNamespace, value: false, interactive: true)
         return
@@ -392,6 +415,9 @@ public func clearPeerUnseenPersonalMessagesInteractively(account: Account, peerI
         if peerId.namespace == Namespaces.Peer.SecretChat {
             return
         }
+        guard !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) else {
+            return
+        }
         account.viewTracker.updateMarkAllMentionsSeen(peerId: peerId, threadId: threadId)
     }
     |> ignoreValues
@@ -400,6 +426,9 @@ public func clearPeerUnseenPersonalMessagesInteractively(account: Account, peerI
 public func clearPeerUnseenReactionsAndPollVotesInteractively(account: Account, peerId: PeerId, threadId: Int64?) -> Signal<Never, NoError> {
     return account.postbox.transaction { transaction -> Void in
         if peerId.namespace == Namespaces.Peer.SecretChat {
+            return
+        }
+        guard !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) else {
             return
         }
         account.viewTracker.updateMarkAllReactionsAndPollVotesSeen(peerId: peerId, threadId: threadId)

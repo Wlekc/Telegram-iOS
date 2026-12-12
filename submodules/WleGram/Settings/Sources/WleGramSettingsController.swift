@@ -13,6 +13,7 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
     case voiceStudio
     case hideTyping(Bool)
     case hideOnline(Bool)
+    case hideReads(Bool)
     case developmentInfo
     case importConfiguration
     case exportConfiguration
@@ -28,10 +29,11 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
         case .voiceStudio: return 1
         case .hideTyping: return 2
         case .hideOnline: return 3
-        case .developmentInfo: return 4
-        case .importConfiguration: return 5
-        case .exportConfiguration: return 6
-        case .configurationStatus: return 7
+        case .hideReads: return 4
+        case .developmentInfo: return 5
+        case .importConfiguration: return 6
+        case .exportConfiguration: return 7
+        case .configurationStatus: return 8
         }
     }
 
@@ -67,6 +69,14 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 updated: { arguments.updateHideOnline?($0) }
             )
+        case let .hideReads(value):
+            let arguments = arguments as! WleGramSettingsArguments
+            return ItemListSwitchItem(
+                presentationData: presentationData, systemStyle: .glass,
+                title: "Не отмечать сообщения прочитанными", value: value,
+                sectionId: self.section, style: .blocks,
+                updated: { arguments.updateHideReads?($0) }
+            )
         case .importConfiguration, .exportConfiguration:
             let arguments = arguments as! WleGramSettingsArguments
             let importing = self == .importConfiguration
@@ -84,7 +94,7 @@ private enum WleGramSettingsEntry: ItemListNodeEntry {
         case .developmentInfo:
             return ItemListTextItem(
                 presentationData: presentationData,
-                text: .plain("Скрытие активности действует для этого аккаунта. Статус «онлайн» не отправляется, но Telegram может показать активность после отправки сообщения или прочтения. Другие устройства аккаунта работают независимо. Скрытие прочтения, плагины и автоматизация ещё не подключены."),
+                text: .plain("Настройки действуют для этого аккаунта. Прочитанные сообщения остаются непрочитанными на этом устройстве и у собеседника, пока скрытие не выключено. Уже отправленные отметки не отменяются. Статус «онлайн» всё равно может показать отправка сообщения, а другие устройства работают независимо."),
                 sectionId: self.section
             )
         }
@@ -95,6 +105,7 @@ private final class WleGramSettingsArguments {
     var openVoiceStudio: (() -> Void)?
     var updateHideTyping: ((Bool) -> Void)?
     var updateHideOnline: ((Bool) -> Void)?
+    var updateHideReads: ((Bool) -> Void)?
     var importConfiguration: (() -> Void)?
     var exportConfiguration: (() -> Void)?
     let configurationFiles: WleGramConfigurationFiles
@@ -125,6 +136,13 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
             return settings
         }).start())
     }
+    arguments.updateHideReads = { [weak arguments] value in
+        arguments?.updateDisposable.set(updateWleGramAccountSettings(postbox: context.account.postbox, { settings in
+            var settings = settings
+            settings.hideReads = value
+            return settings
+        }).start())
+    }
     let signal = combineLatest(context.sharedContext.presentationData, wleGramAccountSettings(postbox: context.account.postbox), arguments.configurationFiles.status.get())
     |> deliverOnMainQueue
     |> map { presentationData, settings, status -> (ItemListControllerState, (ItemListNodeState, Any)) in
@@ -137,7 +155,7 @@ public func wleGramSettingsController(context: AccountContext) -> ViewController
         )
         let listState = ItemListNodeState(
             presentationData: ItemListPresentationData(presentationData),
-            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .developmentInfo, .importConfiguration, .exportConfiguration, .configurationStatus(status)],
+            entries: [WleGramSettingsEntry.header, .voiceStudio, .hideTyping(settings.hideTyping), .hideOnline(settings.hideOnline), .hideReads(settings.hideReads), .developmentInfo, .importConfiguration, .exportConfiguration, .configurationStatus(status)],
             style: .blocks
         )
         return (controllerState, (listState, arguments))

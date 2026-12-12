@@ -4,7 +4,7 @@ import XCTest
 
 final class WleGramConfigurationTests: XCTestCase {
     func testRoundTrip() throws {
-        let settings = WleGramAccountSettings(hideTyping: true, excludedChatIds: [1, 2], hideOnline: true)
+        let settings = WleGramAccountSettings(hideTyping: true, excludedChatIds: [1, 2], hideOnline: true, hideReads: true)
         XCTAssertEqual(try WleGramConfiguration.decode(WleGramConfiguration.encode(settings)), settings)
     }
 

@@ -189,6 +189,7 @@ private class ReplyThreadHistoryContextImpl {
 
         let fromIdExclusive: Int32?
         let toIndex = messageIndex
+        let previousMaxReadIncomingMessageId = self.maxReadIncomingMessageIdValue
         if let maxReadIncomingMessageId = self.maxReadIncomingMessageIdValue {
             fromIdExclusive = maxReadIncomingMessageId.id
         } else {
@@ -200,6 +201,9 @@ private class ReplyThreadHistoryContextImpl {
         
         let _ = (self.account.postbox.transaction { transaction -> (Api.InputPeer?, Api.InputPeer?, MessageId?, Int?) in
             guard let peer = transaction.getPeer(peerId) else {
+                return (nil, nil, nil, nil)
+            }
+            guard !wleGramAccountSettings(in: transaction).suppressesReads(in: peerId) else {
                 return (nil, nil, nil, nil)
             }
             
@@ -310,6 +314,7 @@ private class ReplyThreadHistoryContextImpl {
                 return
             }
             guard let inputPeer else {
+                strongSelf.maxReadIncomingMessageIdValue = previousMaxReadIncomingMessageId
                 return
             }
 
