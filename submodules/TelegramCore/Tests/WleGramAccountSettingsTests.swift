@@ -26,6 +26,17 @@ final class WleGramAccountSettingsTests: XCTestCase {
         XCTAssertEqual(decoded, settings)
     }
 
+    func testLegacySettingsKeepOnlineVisible() throws {
+        let settings = try JSONDecoder().decode(WleGramAccountSettings.self, from: Data("{\"hideTyping\":true,\"excludedChatIds\":[]}".utf8))
+        XCTAssertTrue(settings.hideTyping)
+        XCTAssertFalse(settings.hideOnline)
+    }
+
+    func testOnlineRoundTrip() throws {
+        let settings = WleGramAccountSettings(hideTyping: false, excludedChatIds: [], hideOnline: true)
+        XCTAssertEqual(try JSONDecoder().decode(WleGramAccountSettings.self, from: JSONEncoder().encode(settings)), settings)
+    }
+
     func testInvalidFlagIsRejected() {
         XCTAssertThrowsError(try JSONDecoder().decode(WleGramAccountSettings.self, from: Data("{\"hideTyping\":\"yes\"}".utf8)))
     }
