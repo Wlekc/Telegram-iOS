@@ -56,25 +56,40 @@ public struct SynthesizerInputs {
     /// - Parameters:
     ///   - features: flat row-major `[featureFrames, featureDim]` HuBERT output.
     ///   - f0Hz/coarse: per-frame pitch at 100 fps (already transposed).
+    ///   - targetFrames: when the graph export baked a static time dimension,
+    ///     inputs are padded with unvoiced zeros (or trimmed) to exactly this
+    ///     many frames; 0 keeps the pitch length.
     ///   - seed: noise RNG seed (deterministic for tests; production passes a fresh one).
     /// - Returns: nil when the inputs are inconsistent (empty, wrong flat size,
     ///   or pitch/f0 frame counts disagree).
-    public init?(features: [Float], featureFrames: Int, featureDim: Int, f0Hz: [Float], coarse: [Int64], seed: UInt64) {
+    public init?(features: [Float], featureFrames: Int, featureDim: Int, f0Hz: [Float], coarse: [Int64], targetFrames: Int = 0, seed: UInt64) {
         guard featureFrames > 0, featureDim > 0, !f0Hz.isEmpty,
               coarse.count == f0Hz.count,
               features.count == featureFrames * featureDim else {
             return nil
         }
-        let frames = f0Hz.count
+        let frames = targetFrames > 0 ? targetFrames : f0Hz.count
         self.frameCount = frames
         self.phone = Self.resizeFeatures(features, fromFrames: featureFrames, toFrames: frames, dim: featureDim)
         self.phoneShape = [1, frames, featureDim]
         self.phoneLengths = [Int64(frames)]
-        self.pitch = coarse
-        self.pitchf = f0Hz
+        self.pitch = Self.adjust(coarse, toFrames: frames)
+        self.pitchf = Self.adjust(f0Hz, toFrames: frames)
         self.speakerId = [0]
         self.noiseShape = [1, 192, frames]
         self.noise = Self.gaussianNoise(count: 192 * frames, seed: seed)
+    }
+
+    private static func adjust<T>(_ values: [T], toFrames: Int) -> [T] where T: ExpressibleByIntegerLiteral {
+        if values.count == toFrames {
+            return values
+        } else if values.count > toFrames {
+            return Array(values.prefix(toFrames))
+        } else {
+            var values = values
+            values.append(contentsOf: [T](repeating: 0, count: toFrames - values.count))
+            return values
+        }
     }
 
     /// Nearest-neighbour time resize of flat `[fromFrames, dim]` features to

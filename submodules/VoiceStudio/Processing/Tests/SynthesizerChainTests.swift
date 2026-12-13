@@ -49,6 +49,26 @@ final class SynthesizerChainTests: XCTestCase {
         XCTAssertNil(SynthesizerInputs(features: [], featureFrames: 0, featureDim: 768, f0Hz: [100], coarse: [10], seed: 1))
     }
 
+    func testSynthesizerInputsTargetFramesPadAndTrim() {
+        let features = [Float](repeating: 0.5, count: 4 * 8)
+        guard let padded = SynthesizerInputs(features: features, featureFrames: 4, featureDim: 8, f0Hz: [100, 110], coarse: [10, 11], targetFrames: 5, seed: 3) else {
+            XCTFail("padded inputs must build")
+            return
+        }
+        XCTAssertEqual(padded.frameCount, 5)
+        XCTAssertEqual(padded.phoneShape, [1, 5, 8])
+        XCTAssertEqual(padded.pitchf, [100, 110, 0, 0, 0])
+        XCTAssertEqual(padded.pitch, [10, 11, 0, 0, 0])
+        XCTAssertEqual(padded.noiseShape, [1, 192, 5])
+
+        guard let trimmed = SynthesizerInputs(features: features, featureFrames: 4, featureDim: 8, f0Hz: [100, 110, 120, 130], coarse: [10, 11, 12, 13], targetFrames: 2, seed: 3) else {
+            XCTFail("trimmed inputs must build")
+            return
+        }
+        XCTAssertEqual(trimmed.frameCount, 2)
+        XCTAssertEqual(trimmed.pitchf, [100, 110])
+    }
+
     func testFeatureResizeDuplicatesFramesNearestNeighbour() {
         let features: [Float] = [1, 1, 2, 2, 3, 3]
         let resized = SynthesizerInputs.resizeFeatures(features, fromFrames: 3, toFrames: 6, dim: 2)

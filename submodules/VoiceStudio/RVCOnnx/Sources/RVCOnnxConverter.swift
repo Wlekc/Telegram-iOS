@@ -71,10 +71,11 @@ public enum RVCOnnxConverter {
         guard session != nil else { return nil }
 
         var synthesizerFeatureDim: Int?
+        var synthesizerStaticFrames = 0
         switch VoiceGraphFormat.detect(inputNames: session!.inputNames, inputShapes: session!.inputShapes) {
         case .waveform:
             break
-        case let .synthesizer(featureDim, hasPitch, hasPitchf):
+        case let .synthesizer(featureDim, staticFrames, hasPitch, hasPitchf):
             if !hasPitch || !hasPitchf {
                 self.lastFailureReason = "модель без высоты тона не поддерживается (нужны входы pitch и pitchf)"
                 rvcOnnxLog.error("synthesizer graph without pitch inputs")
@@ -86,6 +87,7 @@ public enum RVCOnnxConverter {
                 return nil
             }
             synthesizerFeatureDim = featureDim
+            synthesizerStaticFrames = staticFrames
             // Destroy the inspection session: the chain below loads HuBERT
             // and the synthesizer one at a time, never together.
             session = nil
@@ -103,7 +105,7 @@ public enum RVCOnnxConverter {
 
         func convertChunk(_ chunk: [Float], chunkStart: Int) -> [Float]? {
             if let featureDim = synthesizerFeatureDim {
-                return convertChunkSynthesizer(chunk, featureDim: featureDim)
+                return convertChunkSynthesizer(chunk, featureDim: featureDim, staticFrames: synthesizerStaticFrames)
             }
             var f0Slice: [Float]?
             if let f0Track = f0Track {
@@ -141,7 +143,7 @@ public enum RVCOnnxConverter {
         /// back to the chunk's own rate. Sessions are loaded and destroyed
         /// one at a time inside this function (HuBERT first, then the
         /// synthesizer), so peak memory holds a single graph plus buffers.
-        func convertChunkSynthesizer(_ chunk: [Float], featureDim: Int) -> [Float]? {
+        func convertChunkSynthesizer(_ chunk: [Float], featureDim: Int, staticFrames: Int) -> [Float]? {
             func fail(_ reason: String) -> [Float]? {
                 RVCOnnxConverter.lastFailureReason = reason
                 rvcOnnxLog.error("synthesizer chain failed: \(reason, privacy: .public)")
@@ -186,6 +188,7 @@ public enum RVCOnnxConverter {
                 featureDim: hubertDim,
                 f0Hz: pitch.f0Hz,
                 coarse: pitch.coarse,
+                targetFrames: staticFrames,
                 seed: UInt64.random(in: UInt64.min ... UInt64.max)
             ) else {
                 return fail("несогласованные длины признаков и высоты тона")

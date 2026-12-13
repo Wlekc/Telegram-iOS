@@ -9,11 +9,14 @@ import Foundation
 ///   pitch in, waveform out. It cannot run alone: the app must supply HuBERT
 ///   features, f0 and noise. `featureDim` is the phone embedding width from
 ///   the graph's declared shape (768 for v2, 256 for v1; 0 when dynamic).
+///   `staticFrames` is the phone time dimension when the export baked it in
+///   (0 when dynamic); traced resizes inside the pitch encoder then only
+///   accept exactly that many frames.
 /// - `unsupported`: neither shape; carries the declared input names so the
 ///   user-facing error can say exactly what the file is.
 public enum VoiceGraphFormat: Equatable {
     case waveform
-    case synthesizer(featureDim: Int, hasPitch: Bool, hasPitchf: Bool)
+    case synthesizer(featureDim: Int, staticFrames: Int, hasPitch: Bool, hasPitchf: Bool)
     case unsupported(inputs: [String])
 
     private static let waveformInputNames: Set<String> = ["audio", "input", "audio_input", "waveform", "x"]
@@ -24,14 +27,19 @@ public enum VoiceGraphFormat: Equatable {
         }
         if let phoneIndex = inputNames.firstIndex(of: "phone") {
             var featureDim = 0
-            if inputShapes.indices.contains(phoneIndex), inputShapes[phoneIndex].count >= 3 {
-                let declared = inputShapes[phoneIndex][2]
-                if declared > 0 {
-                    featureDim = declared
+            var staticFrames = 0
+            if inputShapes.indices.contains(phoneIndex) {
+                let shape = inputShapes[phoneIndex]
+                if shape.count >= 3, shape[2] > 0 {
+                    featureDim = shape[2]
+                }
+                if shape.count >= 2, shape[1] > 0 {
+                    staticFrames = shape[1]
                 }
             }
             return .synthesizer(
                 featureDim: featureDim,
+                staticFrames: staticFrames,
                 hasPitch: inputNames.contains("pitch"),
                 hasPitchf: inputNames.contains("pitchf")
             )
@@ -45,7 +53,7 @@ public enum VoiceGraphFormat: Equatable {
         switch self {
         case .waveform:
             return true
-        case let .synthesizer(_, hasPitch, hasPitchf):
+        case let .synthesizer(_, _, hasPitch, hasPitchf):
             return hasPitch && hasPitchf
         case .unsupported:
             return false
