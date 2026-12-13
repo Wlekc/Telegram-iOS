@@ -109,8 +109,11 @@ final class AudioEngineDSPTests: XCTestCase {
         }
         let headBefore = rms(Array(input[0 ..< tailStart]))
         let headAfter = rms(Array(output[0 ..< tailStart]))
-        let tailBefore = rms(Array(input[tailStart ..< input.count]))
-        let tailAfter = rms(Array(output[tailStart ..< input.count]))
+        // Skip the first 100 ms of the tail: the high-pass ringing from the
+        // loud head and the gate's release smoothing settle by then.
+        let settledTailStart = tailStart + Int(0.1 * self.sampleRate)
+        let tailBefore = rms(Array(input[settledTailStart ..< input.count]))
+        let tailAfter = rms(Array(output[settledTailStart ..< input.count]))
         XCTAssertGreaterThan(headAfter, headBefore * 0.7, "speech-level signal must survive the gate")
         XCTAssertLessThan(tailAfter, tailBefore * 0.6, "quiet noise tail must be gated down")
     }
