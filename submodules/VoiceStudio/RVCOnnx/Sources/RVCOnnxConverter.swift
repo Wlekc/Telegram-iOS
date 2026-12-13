@@ -335,6 +335,7 @@ private enum PitchTracker {
             if rms > 0.01 {
                 var energy: Float = 0
                 vDSP_dotpr(frame, 1, frame, 1, &energy, vDSP_Length(frameLength))
+                var scores = [Float](repeating: 0, count: maxLag + 2)
                 var bestScore: Float = -1
                 var bestLag = 0
                 for lag in minLag ... maxLag {
@@ -345,9 +346,24 @@ private enum PitchTracker {
                         vDSP_dotpr(base, 1, base + lag, 1, &score, vDSP_Length(count))
                     }
                     let normalized = score / Float(count)
+                    scores[lag] = normalized
                     if normalized > bestScore {
                         bestScore = normalized
                         bestLag = lag
+                    }
+                }
+                // First local peak near the global best (see F0Tracker):
+                // periodic peaks repeat at lag multiples, and the global
+                // maximum picking a multiple reads as an octave-down error.
+                if bestLag > 0, bestScore > 0 {
+                    for lag in minLag ... maxLag {
+                        let previous = lag > 0 ? scores[lag - 1] : -Float.greatestFiniteMagnitude
+                        let next = lag < maxLag ? scores[lag + 1] : -Float.greatestFiniteMagnitude
+                        if scores[lag] >= previous, scores[lag] >= next, scores[lag] >= 0.9 * bestScore {
+                            bestLag = lag
+                            bestScore = scores[lag]
+                            break
+                        }
                     }
                 }
                 if bestLag > 0, energy > 0, bestScore > 0.25 * (energy / Float(frameLength)) {

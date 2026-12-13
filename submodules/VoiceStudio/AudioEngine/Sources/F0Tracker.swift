@@ -54,8 +54,6 @@ public enum F0Tracker {
                 var energy: Float = 0
                 vDSP_dotpr(frame, 1, frame, 1, &energy, vDSP_Length(frameLength))
                 var scores = [Float](repeating: 0, count: maxLag + 2)
-                var bestScore: Float = -1
-                var bestLag = 0
                 for lag in minLag ... maxLag {
                     var score: Float = 0
                     let count = frameLength - lag
@@ -63,11 +61,31 @@ public enum F0Tracker {
                         guard let base = buffer.baseAddress else { return }
                         vDSP_dotpr(base, 1, base + lag, 1, &score, vDSP_Length(count))
                     }
-                    let normalized = score / Float(count)
-                    scores[lag] = normalized
-                    if normalized > bestScore {
-                        bestScore = normalized
-                        bestLag = lag
+                    scores[lag] = score / Float(count)
+                }
+                // Periodic signals peak at every multiple of the period with
+                // near-equal scores, so the global maximum often lands on a
+                // multiple (octave-down errors). Take the first local peak
+                // that reaches 90% of the global best instead.
+                var bestScore: Float = -1
+                var bestLag = 0
+                for lag in minLag ... maxLag where scores[lag] > bestScore {
+                    bestScore = scores[lag]
+                    bestLag = lag
+                }
+                if bestLag > 0, bestScore > 0 {
+                    var picked = 0
+                    for lag in minLag ... maxLag {
+                        let previous = lag > 0 ? scores[lag - 1] : -Float.greatestFiniteMagnitude
+                        let next = lag < maxLag ? scores[lag + 1] : -Float.greatestFiniteMagnitude
+                        if scores[lag] >= previous, scores[lag] >= next, scores[lag] >= 0.9 * bestScore {
+                            picked = lag
+                            break
+                        }
+                    }
+                    if picked > 0 {
+                        bestLag = picked
+                        bestScore = scores[picked]
                     }
                 }
                 // Clarity gate: the best lag must explain a real share of the
