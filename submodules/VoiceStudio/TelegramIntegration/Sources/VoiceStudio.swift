@@ -143,7 +143,8 @@ public final class VoiceStudio: @unchecked Sendable {
             let request = CharacterModelRequest(
                 modelURL: modelURL,
                 indexURL: self.models.indexStoredURL(for: identifier),
-                pitchSemitones: profile?.effect.pitchSemitones ?? 0
+                pitchSemitones: profile?.effect.pitchSemitones ?? 0,
+                hubertURL: self.models.basicModelURL(for: .hubert)
             )
             let input = VoiceMessageProcessor.Input(
                 original: original,

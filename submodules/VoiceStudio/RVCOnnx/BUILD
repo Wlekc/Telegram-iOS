@@ -17,6 +17,7 @@ swift_library(
         "-framework", "Foundation",
     ],
     deps = [
+        "//submodules/VoiceStudio/AudioEngine:AudioEngine",
         "//submodules/VoiceStudio/OnnxRuntime:OnnxRuntime",
         "//submodules/VoiceStudio/Processing:Processing",
     ],

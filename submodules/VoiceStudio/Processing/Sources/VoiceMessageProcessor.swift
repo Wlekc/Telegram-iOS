@@ -10,11 +10,14 @@ public struct CharacterModelRequest {
     public let modelURL: URL
     public let indexURL: URL?
     public let pitchSemitones: Float
+    /// Shared HuBERT graph for synthesizer-only models (nil for full-pipeline graphs).
+    public let hubertURL: URL?
 
-    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float) {
+    public init(modelURL: URL, indexURL: URL?, pitchSemitones: Float, hubertURL: URL? = nil) {
         self.modelURL = modelURL
         self.indexURL = indexURL
         self.pitchSemitones = pitchSemitones
+        self.hubertURL = hubertURL
     }
 }
 

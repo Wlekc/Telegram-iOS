@@ -3,6 +3,7 @@ import Accelerate
 import os
 import VoiceStudioOnnxRuntime
 import VoiceStudioProcessing
+import VoiceStudioAudioEngine
 
 private let rvcOnnxLog = Logger(subsystem: "WleGram", category: "RVCOnnx")
 
@@ -67,9 +68,10 @@ public enum RVCOnnxConverter {
             return nil
         }
         defer { session = nil }
-        guard let session = session else { return nil }
+        guard session != nil else { return nil }
 
-        switch VoiceGraphFormat.detect(inputNames: session.inputNames, inputShapes: session.inputShapes) {
+        var synthesizerFeatureDim: Int?
+        switch VoiceGraphFormat.detect(inputNames: session!.inputNames, inputShapes: session!.inputShapes) {
         case .waveform:
             break
         case let .synthesizer(featureDim, hasPitch, hasPitchf):
@@ -78,25 +80,31 @@ public enum RVCOnnxConverter {
                 rvcOnnxLog.error("synthesizer graph without pitch inputs")
                 return nil
             }
-            // Synthesizer-only graphs need HuBERT features + f0 from outside;
-            // that chain lands separately. Say so plainly instead of the
-            // waveform runner's misleading refusal.
-            self.lastFailureReason = "синтезаторная модель (признаки \(featureDim)): нужна базовая модель HuBERT (Настройки → Voice Studio → Basic Models)"
-            rvcOnnxLog.error("synthesizer-only graph (featureDim=\(featureDim, privacy: .public))")
-            return nil
+            guard let hubertURL = request.hubertURL, FileManager.default.fileExists(atPath: hubertURL.path) else {
+                self.lastFailureReason = "синтезаторной модели нужна базовая модель HuBERT: импортируйте в Настройки → Voice Studio → Basic Models"
+                rvcOnnxLog.error("synthesizer graph without HuBERT basic model")
+                return nil
+            }
+            synthesizerFeatureDim = featureDim
+            // Destroy the inspection session: the chain below loads HuBERT
+            // and the synthesizer one at a time, never together.
+            session = nil
         case let .unsupported(inputs):
             self.lastFailureReason = "неподдерживаемый граф (входы: \(inputs.joined(separator: ", ")))"
             rvcOnnxLog.error("unsupported graph inputs: \(inputs.joined(separator: ", "), privacy: .public)")
             return nil
         }
 
-        let needsF0 = session.inputNames.contains(where: { ["f0", "pitchf", "pitch", "f0_fine"].contains($0) })
+        let needsF0 = synthesizerFeatureDim == nil && (session?.inputNames.contains(where: { ["f0", "pitchf", "pitch", "f0_fine"].contains($0) }) ?? false)
         let f0Track: [Float]? = needsF0 ? PitchTracker.track(samples: input, sampleRate: sampleRate) : nil
 
         let segment = max(1, Int(sampleRate * self.segmentSeconds))
         let overlap = min(segment / 2, max(1, Int(sampleRate * self.overlapSeconds)))
 
         func convertChunk(_ chunk: [Float], chunkStart: Int) -> [Float]? {
+            if let featureDim = synthesizerFeatureDim {
+                return convertChunkSynthesizer(chunk, featureDim: featureDim)
+            }
             var f0Slice: [Float]?
             if let f0Track = f0Track {
                 // 10 ms frames: map the chunk's time span onto the matching f0 range.
@@ -113,7 +121,7 @@ public enum RVCOnnxConverter {
             }
             let produced: [Float]
             do {
-                produced = try session.run(samples: chunk, f0: f0Slice)
+                produced = try session!.run(samples: chunk, f0: f0Slice)
             } catch {
                 RVCOnnxConverter.lastFailureReason = "модель отвергла запись (\(chunk.count) сэмплов, \(Int(sampleRate)) Гц): \(error.localizedDescription)"
                 rvcOnnxLog.error("inference failed chunk=\(chunk.count, privacy: .public) rate=\(sampleRate, privacy: .public): \(String(describing: error), privacy: .public)")
@@ -125,6 +133,95 @@ public enum RVCOnnxConverter {
                 return Array(produced.prefix(chunk.count))
             } else {
                 return produced + [Float](repeating: 0, count: chunk.count - produced.count)
+            }
+        }
+
+        /// Synthesizer-only chain for one chunk: resample to 16 kHz, HuBERT
+        /// features, F0 track, RVC pitch conversion, synthesizer run, then
+        /// back to the chunk's own rate. Sessions are loaded and destroyed
+        /// one at a time inside this function (HuBERT first, then the
+        /// synthesizer), so peak memory holds a single graph plus buffers.
+        func convertChunkSynthesizer(_ chunk: [Float], featureDim: Int) -> [Float]? {
+            func fail(_ reason: String) -> [Float]? {
+                RVCOnnxConverter.lastFailureReason = reason
+                rvcOnnxLog.error("synthesizer chain failed: \(reason, privacy: .public)")
+                return nil
+            }
+            guard let hubertURL = request.hubertURL else {
+                return fail("нужна базовая модель HuBERT: импортируйте в Настройки → Voice Studio → Basic Models")
+            }
+            let audio16k = AudioResampler.resample(chunk, fromRate: sampleRate, toRate: 16000)
+
+            let hubertOutput: OnnxRunOutput
+            do {
+                let hubertSession = try OnnxAudioSession(modelURL: hubertURL)
+                guard let inputName = ["input_values", "input", "audio", "x", "wav", "input_waveform"].first(where: { hubertSession.inputNames.contains($0) }) ?? hubertSession.inputNames.first else {
+                    return fail("у HuBERT нет входа для аудио (входы: \(hubertSession.inputNames.joined(separator: ", ")))")
+                }
+                hubertOutput = try hubertSession.run(inputs: [.f32(name: inputName, data: audio16k, shape: [1, audio16k.count])])
+                // hubertSession is released when this scope exits, before the synthesizer loads.
+            } catch {
+                return fail("HuBERT: \(error.localizedDescription)")
+            }
+            guard hubertOutput.shape.count == 3, hubertOutput.shape[2] > 0 else {
+                return fail("HuBERT вернул неожиданную форму \(hubertOutput.shape)")
+            }
+            let hubertFrames = hubertOutput.shape[1]
+            let hubertDim = hubertOutput.shape[2]
+            guard hubertFrames > 0, hubertOutput.samples.count == hubertFrames * hubertDim else {
+                return fail("HuBERT вернул неполные признаки")
+            }
+            if featureDim > 0, hubertDim != featureDim {
+                return fail("HuBERT размерность \(hubertDim) не совпадает с синтезаторной моделью (\(featureDim)) — нужен другой HuBERT (v1: 256, v2: 768)")
+            }
+
+            let rawF0 = F0Tracker.track(samples: audio16k, sampleRate: 16000)
+            guard !rawF0.isEmpty else {
+                return fail("не удалось определить высоту тона")
+            }
+            let pitch = RvcPitch.convert(f0: rawF0, transposeSemitones: request.pitchSemitones)
+            guard let synthInputs = SynthesizerInputs(
+                features: hubertOutput.samples,
+                featureFrames: hubertFrames,
+                featureDim: hubertDim,
+                f0Hz: pitch.f0Hz,
+                coarse: pitch.coarse,
+                seed: UInt64.random(in: UInt64.min ... UInt64.max)
+            ) else {
+                return fail("несогласованные длины признаков и высоты тона")
+            }
+
+            let produced: [Float]
+            do {
+                let synthSession = try OnnxAudioSession(modelURL: request.modelURL)
+                func inputName(_ candidates: [String], fallback: String) -> String {
+                    return candidates.first(where: { synthSession.inputNames.contains($0) }) ?? fallback
+                }
+                let output = try synthSession.run(inputs: [
+                    .f32(name: inputName(["phone"], fallback: "phone"), data: synthInputs.phone, shape: synthInputs.phoneShape),
+                    .i64(name: inputName(["phone_lengths", "lengths"], fallback: "phone_lengths"), data: synthInputs.phoneLengths, shape: [1]),
+                    .i64(name: inputName(["pitch"], fallback: "pitch"), data: synthInputs.pitch, shape: [1, synthInputs.frameCount]),
+                    .f32(name: inputName(["pitchf", "f0_fine", "nsff0"], fallback: "pitchf"), data: synthInputs.pitchf, shape: [1, synthInputs.frameCount]),
+                    .i64(name: inputName(["ds", "sid"], fallback: "ds"), data: synthInputs.speakerId, shape: [1]),
+                    .f32(name: inputName(["rnd", "noise"], fallback: "rnd"), data: synthInputs.noise, shape: synthInputs.noiseShape)
+                ])
+                produced = output.samples
+            } catch {
+                return fail("синтезатор: \(error.localizedDescription)")
+            }
+            guard !produced.isEmpty, produced.allSatisfy({ $0.isFinite }) else {
+                return fail("синтезатор вернул пустой или NaN результат")
+            }
+            // The graph emits at the model rate; recover it from the frame
+            // count (100 fps pitch) so the output duration matches the chunk.
+            let impliedRate = Double(produced.count) / (Double(synthInputs.frameCount) / 100.0)
+            let resampled = AudioResampler.resample(produced, fromRate: impliedRate, toRate: sampleRate)
+            if resampled.count == chunk.count {
+                return resampled
+            } else if resampled.count > chunk.count {
+                return Array(resampled.prefix(chunk.count))
+            } else {
+                return resampled + [Float](repeating: 0, count: chunk.count - resampled.count)
             }
         }
 

@@ -141,6 +141,32 @@ final class AudioEngineDSPTests: XCTestCase {
         XCTAssertTrue(output.isEmpty)
     }
 
+    func testF0TrackerFindsKnownSineFrequency() {
+        let count = 16000
+        let input = (0 ..< count).map { Float(sin(2.0 * Double.pi * 220.0 * Double($0) / 16000.0)) * 0.5 }
+        let f0 = F0Tracker.track(samples: input, sampleRate: 16000)
+        XCTAssertFalse(f0.isEmpty)
+        let voiced = f0.filter { $0 > 0 }
+        XCTAssertGreaterThan(voiced.count, f0.count / 2, "a steady tone must be mostly voiced")
+        let median = voiced.sorted()[voiced.count / 2]
+        XCTAssertEqual(median, 220, accuracy: 8)
+    }
+
+    func testF0TrackerReportsSilenceAsUnvoiced() {
+        let silence = [Float](repeating: 0, count: 16000)
+        let f0 = F0Tracker.track(samples: silence, sampleRate: 16000)
+        XCTAssertTrue(f0.allSatisfy { $0 == 0 })
+    }
+
+    func testResamplerPreservesDurationAndPitch() {
+        let input = self.sine(frequency: 440, seconds: 0.5, amplitude: 0.5)
+        let down = AudioResampler.resample(input, fromRate: 48000, toRate: 16000)
+        XCTAssertEqual(down.count, 8000, accuracy: 2)
+        self.assertClean(down, "downsampled")
+        let back = AudioResampler.resample(down, fromRate: 16000, toRate: 48000)
+        XCTAssertEqual(back.count, input.count, accuracy: 2)
+    }
+
     func testEngineRefusesOverlongInput() {
         let engine = AudioEngine(configuration: AudioEngine.Configuration(maximumDuration: 0.01))
         let result = engine.process(samples: self.sine(seconds: 0.5), sampleRate: self.sampleRate, effect: VoiceEffectSettings(pitchSemitones: 2))
