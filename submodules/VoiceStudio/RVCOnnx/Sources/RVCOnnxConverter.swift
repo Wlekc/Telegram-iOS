@@ -72,6 +72,7 @@ public enum RVCOnnxConverter {
 
         var synthesizerFeatureDim: Int?
         var synthesizerStaticFrames = 0
+        var synthesizerShapesSummary = ""
         switch VoiceGraphFormat.detect(inputNames: session!.inputNames, inputShapes: session!.inputShapes) {
         case .waveform:
             break
@@ -87,7 +88,24 @@ public enum RVCOnnxConverter {
                 return nil
             }
             synthesizerFeatureDim = featureDim
-            synthesizerStaticFrames = staticFrames
+            // Effective static frame count: exports often freeze the pitch
+            // inputs (pitchf/pitch) while leaving phone dynamic, and the
+            // pitch encoder's traced resizes then only accept that length.
+            // Prefer pitchf, then pitch, then phone.
+            func staticTimeDim(_ name: String) -> Int {
+                guard let index = session!.inputNames.firstIndex(of: name),
+                      session!.inputShapes.indices.contains(index),
+                      session!.inputShapes[index].count >= 2,
+                      session!.inputShapes[index][1] > 0 else {
+                    return 0
+                }
+                return session!.inputShapes[index][1]
+            }
+            let effectiveStatic = [staticTimeDim("pitchf"), staticTimeDim("pitch"), staticFrames].first(where: { $0 > 0 }) ?? 0
+            synthesizerStaticFrames = effectiveStatic
+            synthesizerShapesSummary = zip(session!.inputNames, session!.inputShapes)
+                .map { "\($0)=\($1)" }
+                .joined(separator: " ")
             // Destroy the inspection session: the chain below loads HuBERT
             // and the synthesizer one at a time, never together.
             session = nil
@@ -210,7 +228,7 @@ public enum RVCOnnxConverter {
                 ])
                 produced = output.samples
             } catch {
-                return fail("синтезатор: \(error.localizedDescription)")
+                return fail("синтезатор (\(synthesizerShapesSummary), подано T=\(synthInputs.frameCount)): \(error.localizedDescription)")
             }
             guard !produced.isEmpty, produced.allSatisfy({ $0.isFinite }) else {
                 return fail("синтезатор вернул пустой или NaN результат")
