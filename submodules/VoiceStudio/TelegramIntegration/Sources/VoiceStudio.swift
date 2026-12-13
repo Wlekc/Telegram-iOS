@@ -152,7 +152,19 @@ public final class VoiceStudio: @unchecked Sendable {
                 mode: mode,
                 lowPower: self.isLowPower
             )
-            return self.processor.process(input)
+            let processed = self.processor.process(input)
+            if processed.isOriginal, let reason = RVCOnnxConverter.lastFailureReason {
+                return VoiceMessageProcessor.Result(
+                    data: processed.data,
+                    isOriginal: true,
+                    reason: processed.reason,
+                    statusText: "Модель голоса: \(reason). Отправлен оригинал.",
+                    durationMilliseconds: processed.durationMilliseconds,
+                    peakMemoryBytes: processed.peakMemoryBytes,
+                    usedModel: false
+                )
+            }
+            return processed
 
         case .effect:
             guard let profile = self.profiles.resolve(forChat: peerId) else {

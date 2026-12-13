@@ -20,6 +20,12 @@ private let rvcOnnxLog = Logger(subsystem: "WleGram", category: "RVCOnnx")
 ///   does not fit this runner (extra required inputs, non-float output, ...) is a nil here,
 ///   never a crash and never mangled audio.
 public enum RVCOnnxConverter {
+    /// Why the last `convert` returned nil, in plain words for in-app display
+    /// (the device has no console log reader without a Mac). Cleared at the
+    /// start of every conversion; processing is serialized by the processor,
+    /// so a plain static is sufficient here.
+    public private(set) static var lastFailureReason: String?
+
     /// Longest stretch handed to the graph in one inference, in seconds.
     public static let segmentSeconds: Double = 30
     /// Crossfade length at segment joins, in seconds.
@@ -32,11 +38,14 @@ public enum RVCOnnxConverter {
     public static let memoryBudgetBytes: Int64 = 2_000_000_000
 
     public static func convert(samples input: [Float], sampleRate: Double, request: CharacterModelRequest) -> [Float]? {
+        self.lastFailureReason = nil
         guard !input.isEmpty else {
+            self.lastFailureReason = "пустая запись"
             rvcOnnxLog.error("empty input")
             return nil
         }
         guard FileManager.default.fileExists(atPath: request.modelURL.path) else {
+            self.lastFailureReason = "файл модели не найден (\(request.modelURL.lastPathComponent))"
             rvcOnnxLog.error("model file missing: \(request.modelURL.lastPathComponent, privacy: .public)")
             return nil
         }
@@ -44,6 +53,7 @@ public enum RVCOnnxConverter {
         let modelBytes: Int64 = (try? FileManager.default.attributesOfItem(atPath: request.modelURL.path)[.size] as? Int64) ?? 0
         let estimatedBytes = Int64(input.count) * 8 + modelBytes * 2
         guard estimatedBytes < self.memoryBudgetBytes else {
+            self.lastFailureReason = "модель не помещается в память (файл \(modelBytes / 1_000_000) МБ, нужно ~\(estimatedBytes / 1_000_000) МБ)"
             rvcOnnxLog.error("memory refusal: modelBytes=\(modelBytes, privacy: .public) samples=\(input.count, privacy: .public) estimated=\(estimatedBytes, privacy: .public)")
             return nil
         }
@@ -52,6 +62,7 @@ public enum RVCOnnxConverter {
         do {
             session = try OnnxAudioSession(modelURL: request.modelURL)
         } catch {
+            self.lastFailureReason = "не удалось загрузить модель: \(error.localizedDescription)"
             rvcOnnxLog.error("session create failed: \(String(describing: error), privacy: .public)")
             return nil
         }
@@ -83,6 +94,7 @@ public enum RVCOnnxConverter {
             do {
                 produced = try session.run(samples: chunk, f0: f0Slice)
             } catch {
+                RVCOnnxConverter.lastFailureReason = "модель отвергла запись (\(chunk.count) сэмплов, \(Int(sampleRate)) Гц): \(error.localizedDescription)"
                 rvcOnnxLog.error("inference failed chunk=\(chunk.count, privacy: .public) rate=\(sampleRate, privacy: .public): \(String(describing: error), privacy: .public)")
                 return nil
             }
