@@ -56,6 +56,7 @@ struct VSOnnxSession {
   Ort::SessionOptions options;
   Ort::Session session;
   std::vector<std::string> inputNames;
+  std::vector<std::string> outputNames;
 
   explicit VSOnnxSession(const char *modelPath)
       : env(ORT_LOGGING_LEVEL_WARNING, "VoiceStudioOnnx"),
@@ -67,6 +68,12 @@ struct VSOnnxSession {
     for (size_t i = 0; i < count; i++) {
       Ort::AllocatedStringPtr allocatedName = session.GetInputNameAllocated(i, allocator);
       inputNames.emplace_back(allocatedName.get());
+    }
+    const size_t outputCount = session.GetOutputCount();
+    outputNames.reserve(outputCount);
+    for (size_t i = 0; i < outputCount; i++) {
+      Ort::AllocatedStringPtr allocatedName = session.GetOutputNameAllocated(i, allocator);
+      outputNames.emplace_back(allocatedName.get());
     }
   }
 };
@@ -260,7 +267,14 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
       return 2;
     }
 
-    std::vector<Ort::Value> outputs = session->session.Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(), inputs.size(), nullptr, 0);
+    if (session->outputNames.empty()) {
+      if (error_out != nullptr) {
+        *error_out = DuplicateString("graph has no outputs");
+      }
+      return 2;
+    }
+    const char *outputNamePtrs[] = {session->outputNames[0].c_str()};
+    std::vector<Ort::Value> outputs = session->session.Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(), inputs.size(), outputNamePtrs, 1);
     if (outputs.empty() || !outputs[0].IsTensor()) {
       if (error_out != nullptr) {
         *error_out = DuplicateString("graph produced no tensor output");
@@ -375,8 +389,15 @@ extern "C" int32_t vs_onnx_run_execute(VSOnnxRun *run,
     for (const std::string &name : run->names) {
       namePtrs.push_back(name.c_str());
     }
+    if (run->session->outputNames.empty()) {
+      if (error_out != nullptr) {
+        *error_out = DuplicateString("graph has no outputs");
+      }
+      return 2;
+    }
+    const char *outputNamePtrs[] = {run->session->outputNames[0].c_str()};
     std::vector<Ort::Value> outputs = run->session->session.Run(
-        Ort::RunOptions{nullptr}, namePtrs.data(), run->values.data(), run->values.size(), nullptr, 0);
+        Ort::RunOptions{nullptr}, namePtrs.data(), run->values.data(), run->values.size(), outputNamePtrs, 1);
     if (outputs.empty() || !outputs[0].IsTensor()) {
       if (error_out != nullptr) {
         *error_out = DuplicateString("graph produced no tensor output");
