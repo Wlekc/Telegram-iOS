@@ -95,6 +95,88 @@ public enum VoiceEffectPreset: String, CaseIterable {
 /// is what makes the host tests meaningful. Long recordings are processed in segments of at most
 /// 30 seconds with a short crossfade at the joins, so a pitch-shifted segment boundary cannot
 /// click and peak memory stays bounded by one segment plus the output buffer.
+/// Input cleanup for voice recordings: a gentle high-pass (rumble, handling
+/// noise and room boom below the speech band) followed by a smoothed noise
+/// gate that pulls quiet stretches down. In an offline file there is no
+/// playback reference, so full acoustic echo cancellation is not possible;
+/// the gate is what suppresses echo tails and pauses, which is also the
+/// bulk of perceived echo in a voice message. Deterministic, length
+/// preserving, and quiet below normal speech level so tones pass untouched.
+public enum VoiceCleanup {
+    public static func process(_ input: [Float], sampleRate: Double) -> [Float] {
+        guard input.count > 1024, sampleRate > 0 else {
+            return input
+        }
+        return self.noiseGate(self.highPass(input, sampleRate: sampleRate))
+    }
+
+    static func highPass(_ input: [Float], sampleRate: Double) -> [Float] {
+        let cutoff = 70.0
+        let dt = 1.0 / sampleRate
+        let rc = 1.0 / (2.0 * Double.pi * cutoff)
+        let alpha = Float(rc / (rc + dt))
+        var output = [Float](repeating: 0, count: input.count)
+        var previousInput: Float = 0
+        var previousOutput: Float = 0
+        for i in input.indices {
+            let value = input[i]
+            let filtered = alpha * (previousOutput + value - previousInput)
+            output[i] = filtered
+            previousInput = value
+            previousOutput = filtered
+        }
+        return output
+    }
+
+    static func noiseGate(_ input: [Float]) -> [Float] {
+        let frameSize = 512
+        let hop = 256
+        guard input.count >= frameSize else {
+            return input
+        }
+        // Per-hop RMS gives a target gain; smoothing (fast attack toward
+        // open, slow release toward closed) avoids pumping between words.
+        var gains: [Float] = []
+        gains.reserveCapacity(input.count / hop + 1)
+        var currentGain: Float = 1
+        var start = 0
+        while start < input.count {
+            let end = min(start + frameSize, input.count)
+            var sum: Double = 0
+            for i in start ..< end {
+                let value = Double(input[i])
+                sum += value * value
+            }
+            let rms = Float(sqrt(sum / Double(end - start)))
+            let target: Float
+            if rms < 0.004 {
+                target = 0.12
+            } else if rms < 0.015 {
+                target = 0.12 + 0.88 * (rms - 0.004) / 0.011
+            } else {
+                target = 1
+            }
+            let coefficient: Float = target > currentGain ? 0.7 : 0.15
+            currentGain += (target - currentGain) * coefficient
+            gains.append(currentGain)
+            start += hop
+        }
+        guard !gains.isEmpty else {
+            return input
+        }
+        var output = [Float](repeating: 0, count: input.count)
+        for i in input.indices {
+            let position = Double(i) / Double(hop)
+            let lower = min(Int(position), gains.count - 1)
+            let upper = min(lower + 1, gains.count - 1)
+            let fraction = Float(position - Double(lower))
+            let gain = gains[lower] + (gains[upper] - gains[lower]) * fraction
+            output[i] = input[i] * gain
+        }
+        return output
+    }
+}
+
 public enum VoiceEffectProcessor {
     /// Longest stretch processed in one go. Matches the RVC chunk bound, so both paths share the
     /// same segment arithmetic.
@@ -149,7 +231,7 @@ public enum VoiceEffectProcessor {
     }
 
     private static func applyFull(_ input: [Float], sampleRate: Double, effect: VoiceEffectSettings) -> [Float] {
-        var samples = input
+        var samples = VoiceCleanup.process(input, sampleRate: sampleRate)
         if abs(effect.pitchSemitones) >= 0.01 {
             samples = PitchShifter.pitchShift(samples, semitones: effect.pitchSemitones)
         }
@@ -166,11 +248,18 @@ public enum VoiceEffectProcessor {
     }
 
     /// No NaN, no infinities, nothing at digital full scale: the encoder gets a signal that
-    /// cannot clip or poison a frame, whatever an upstream stage produced.
+    /// cannot clip or poison a frame, whatever an upstream stage produced. Above the knee this
+    /// is a soft limiter (tanh shoulder), not a hard clamp, so loud passages compress instead
+    /// of flat-topping into distortion.
     static func sanitize(_ samples: [Float]) -> [Float] {
         return samples.map { sample in
             guard sample.isFinite else { return 0 }
-            return min(max(sample, -0.999), 0.999)
+            let magnitude = abs(sample)
+            if magnitude <= 0.75 {
+                return sample
+            }
+            let compressed = 0.75 + 0.24 * tanhf((magnitude - 0.75) / 0.24)
+            return sample < 0 ? -compressed : compressed
         }
     }
 }

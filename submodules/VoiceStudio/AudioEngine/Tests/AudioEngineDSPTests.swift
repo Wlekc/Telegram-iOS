@@ -90,6 +90,31 @@ final class AudioEngineDSPTests: XCTestCase {
         XCTAssertGreaterThan(peak, 0.9, "+12 dB on a 0.9 sine must still be loud, got peak \(peak)")
     }
 
+    func testCleanupSuppressesQuietNoiseButKeepsSpeechLevel() {
+        var input = self.sine(seconds: 1.0)
+        // Append a quiet noise tail at -60 dBFS-ish level.
+        let tailStart = input.count
+        let tailCount = Int(0.5 * self.sampleRate)
+        for i in 0 ..< tailCount {
+            let noise = Float(((i * 1103515245 + 12345) >> 8) & 0xFF) / 255.0 - 0.5
+            input.append(noise * 0.004)
+        }
+        let output = VoiceCleanup.process(input, sampleRate: self.sampleRate)
+        XCTAssertEqual(output.count, input.count)
+        self.assertClean(output, "cleanup")
+        func rms(_ samples: [Float]) -> Double {
+            guard !samples.isEmpty else { return 0 }
+            let sum = samples.reduce(0.0) { $0 + Double($1) * Double($1) }
+            return sqrt(sum / Double(samples.count))
+        }
+        let headBefore = rms(Array(input[0 ..< tailStart]))
+        let headAfter = rms(Array(output[0 ..< tailStart]))
+        let tailBefore = rms(Array(input[tailStart ..< input.count]))
+        let tailAfter = rms(Array(output[tailStart ..< input.count]))
+        XCTAssertGreaterThan(headAfter, headBefore * 0.7, "speech-level signal must survive the gate")
+        XCTAssertLessThan(tailAfter, tailBefore * 0.6, "quiet noise tail must be gated down")
+    }
+
     func testVolumeCutAttenuates() {
         let input = self.sine(amplitude: 0.8)
         let output = VoiceEffectProcessor.process(input, sampleRate: self.sampleRate, effect: VoiceEffectSettings(volumeDb: -12))

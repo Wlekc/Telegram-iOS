@@ -534,15 +534,14 @@ final class AuthorizedApplicationContext {
             }
         }))
         
-        self.wleGramDeletedCacheDisposable.set((context.account.stateManager.notificationMessages
-        |> deliverOn(Queue.mainQueue())).start(next: { [weak self] messageGroups in
+        self.wleGramDeletedCacheDisposable.set((context.account.stateManager.wleGramIncomingMessages
+        |> deliverOn(Queue.mainQueue())).start(next: { [weak self] messages in
             guard let self = self else {
                 return
             }
             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
             var records: [DeletedMessageRecord] = []
-            for (messages, _, _, _) in messageGroups {
-                for message in messages {
+            for message in messages {
                     guard message.flags.contains(.Incoming) else {
                         continue
                     }
@@ -583,7 +582,6 @@ final class AuthorizedApplicationContext {
                         text: String(message.text.prefix(2000)),
                         mediaKinds: mediaKinds
                     ))
-                }
             }
             if !records.isEmpty {
                 self.wleGramDeletedStore.recordIncoming(records)

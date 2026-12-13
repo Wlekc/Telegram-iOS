@@ -1090,6 +1090,11 @@ messages; (2) before returning, in order: `reactionNotificationsPipe` (always; o
 `authorizationListUpdatesPipe`, `deletedMessagesPipe` (each only when non-empty), `updateConfigRequested`,
 `isPremiumUpdated`; (3) on the queue, one `notificationMessagesPipe` value per dispatch (empty included: each incoming
 id's `messagesForNotification`, then the was-scheduled messages as one entry), then `completed()`.
+WleGram fork addition (no sync role): the same transaction also collects every
+`addedIncomingMessageIds` message unfiltered into `wleGramIncomingMessagesPipe`,
+exposed as `AccountStateManager.wleGramIncomingMessages`; the deleted-message
+cache in the app subscribes to it because the notification pipe drops messages
+in the visible chat.
 `dispatchAfterNotificationMessages(_:)` then delivers typing, web pages (a nil page included), balances, wallet updates, agent
 settings, revenue and auction states, emoji game info (a Postbox write), calls, call signaling, group calls, stories, thread read
 states, sent scheduled ids, delivery reports and conference invitations, in that order (`AccountStateEventHubTests` pins

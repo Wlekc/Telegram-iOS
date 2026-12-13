@@ -1,7 +1,10 @@
 import Foundation
 import Accelerate
+import os
 import VoiceStudioOnnxRuntime
 import VoiceStudioProcessing
+
+private let rvcOnnxLog = Logger(subsystem: "WleGram", category: "RVCOnnx")
 
 /// Runs a recording through an ONNX character-voice graph.
 ///
@@ -23,20 +26,33 @@ public enum RVCOnnxConverter {
     public static let overlapSeconds: Double = 1
     /// Refuse when samples + weights estimate past this. iPhone 15 Pro Max has 8 GB; the
     /// budget is sized so the app, the decoded buffers and the graph fit comfortably inside it.
-    public static let memoryBudgetBytes: Int64 = 1_200_000_000
+    /// The estimate counts the weights twice (graph file plus runtime copies/activations),
+    /// not three times: the exported full-pipeline graph carries HuBERT+RMVPE weights and a
+    /// triple count refused real models before any inference ran.
+    public static let memoryBudgetBytes: Int64 = 2_000_000_000
 
     public static func convert(samples input: [Float], sampleRate: Double, request: CharacterModelRequest) -> [Float]? {
-        guard !input.isEmpty else { return nil }
-        guard FileManager.default.fileExists(atPath: request.modelURL.path) else { return nil }
+        guard !input.isEmpty else {
+            rvcOnnxLog.error("empty input")
+            return nil
+        }
+        guard FileManager.default.fileExists(atPath: request.modelURL.path) else {
+            rvcOnnxLog.error("model file missing: \(request.modelURL.lastPathComponent, privacy: .public)")
+            return nil
+        }
 
         let modelBytes: Int64 = (try? FileManager.default.attributesOfItem(atPath: request.modelURL.path)[.size] as? Int64) ?? 0
-        let estimatedBytes = Int64(input.count) * 4 + modelBytes * 3
-        guard estimatedBytes < self.memoryBudgetBytes else { return nil }
+        let estimatedBytes = Int64(input.count) * 8 + modelBytes * 2
+        guard estimatedBytes < self.memoryBudgetBytes else {
+            rvcOnnxLog.error("memory refusal: modelBytes=\(modelBytes, privacy: .public) samples=\(input.count, privacy: .public) estimated=\(estimatedBytes, privacy: .public)")
+            return nil
+        }
 
         var session: OnnxAudioSession?
         do {
             session = try OnnxAudioSession(modelURL: request.modelURL)
         } catch {
+            rvcOnnxLog.error("session create failed: \(String(describing: error), privacy: .public)")
             return nil
         }
         defer { session = nil }
@@ -63,7 +79,13 @@ public enum RVCOnnxConverter {
                     f0Slice = slice.map { $0 > 0 ? $0 * transpose : $0 }
                 }
             }
-            guard let produced = try? session.run(samples: chunk, f0: f0Slice) else { return nil }
+            let produced: [Float]
+            do {
+                produced = try session.run(samples: chunk, f0: f0Slice)
+            } catch {
+                rvcOnnxLog.error("inference failed chunk=\(chunk.count, privacy: .public) rate=\(sampleRate, privacy: .public): \(String(describing: error), privacy: .public)")
+                return nil
+            }
             if produced.count == chunk.count {
                 return produced
             } else if produced.count > chunk.count {
