@@ -212,30 +212,55 @@ public enum RVCOnnxConverter {
                 return fail("несогласованные длины признаков и высоты тона")
             }
 
-            let produced: [Float]
-            do {
+            func runSynthesizer(_ inputs: SynthesizerInputs) throws -> [Float] {
                 let synthSession = try OnnxAudioSession(modelURL: request.modelURL)
                 func inputName(_ candidates: [String], fallback: String) -> String {
                     return candidates.first(where: { synthSession.inputNames.contains($0) }) ?? fallback
                 }
                 let output = try synthSession.run(inputs: [
-                    .f32(name: inputName(["phone"], fallback: "phone"), data: synthInputs.phone, shape: synthInputs.phoneShape),
-                    .i64(name: inputName(["phone_lengths", "lengths"], fallback: "phone_lengths"), data: synthInputs.phoneLengths, shape: [1]),
-                    .i64(name: inputName(["pitch"], fallback: "pitch"), data: synthInputs.pitch, shape: [1, synthInputs.frameCount]),
-                    .f32(name: inputName(["pitchf", "f0_fine", "nsff0"], fallback: "pitchf"), data: synthInputs.pitchf, shape: [1, synthInputs.frameCount]),
-                    .i64(name: inputName(["ds", "sid"], fallback: "ds"), data: synthInputs.speakerId, shape: [1]),
-                    .f32(name: inputName(["rnd", "noise"], fallback: "rnd"), data: synthInputs.noise, shape: synthInputs.noiseShape)
+                    .f32(name: inputName(["phone"], fallback: "phone"), data: inputs.phone, shape: inputs.phoneShape),
+                    .i64(name: inputName(["phone_lengths", "lengths"], fallback: "phone_lengths"), data: inputs.phoneLengths, shape: [1]),
+                    .i64(name: inputName(["pitch"], fallback: "pitch"), data: inputs.pitch, shape: [1, inputs.frameCount]),
+                    .f32(name: inputName(["pitchf", "f0_fine", "nsff0"], fallback: "pitchf"), data: inputs.pitchf, shape: [1, inputs.frameCount]),
+                    .i64(name: inputName(["ds", "sid"], fallback: "ds"), data: inputs.speakerId, shape: [1]),
+                    .f32(name: inputName(["rnd", "noise"], fallback: "rnd"), data: inputs.noise, shape: inputs.noiseShape)
                 ])
-                produced = output.samples
+                return output.samples
+            }
+
+            let produced: [Float]
+            var usedInputs = synthInputs
+            do {
+                produced = try runSynthesizer(synthInputs)
             } catch {
-                return fail("синтезатор (\(synthesizerShapesSummary), подано T=\(synthInputs.frameCount)): \(error.localizedDescription)")
+                // Traced resizes inside the pitch encoder can bake the export
+                // dummy length (100 frames in the standard RVC export) even
+                // when every declared shape is dynamic. Retry once at that
+                // length before giving up; the first error stays the reported one.
+                if staticFrames == 0, synthInputs.frameCount != 100,
+                   let retryInputs = SynthesizerInputs(
+                       features: hubertOutput.samples,
+                       featureFrames: hubertFrames,
+                       featureDim: hubertDim,
+                       f0Hz: pitch.f0Hz,
+                       coarse: pitch.coarse,
+                       targetFrames: 100,
+                       seed: UInt64.random(in: UInt64.min ... UInt64.max)
+                   ),
+                   let retried = try? runSynthesizer(retryInputs) {
+                    rvcOnnxLog.info("synthesizer refused T=\(synthInputs.frameCount, privacy: .public); T=100 retry succeeded")
+                    usedInputs = retryInputs
+                    produced = retried
+                } else {
+                    return fail("синтезатор (\(synthesizerShapesSummary), подано T=\(synthInputs.frameCount)): \(error.localizedDescription)")
+                }
             }
             guard !produced.isEmpty, produced.allSatisfy({ $0.isFinite }) else {
                 return fail("синтезатор вернул пустой или NaN результат")
             }
             // The graph emits at the model rate; recover it from the frame
             // count (100 fps pitch) so the output duration matches the chunk.
-            let impliedRate = Double(produced.count) / (Double(synthInputs.frameCount) / 100.0)
+            let impliedRate = Double(produced.count) / (Double(usedInputs.frameCount) / 100.0)
             let resampled = AudioResampler.resample(produced, fromRate: impliedRate, toRate: sampleRate)
             if resampled.count == chunk.count {
                 return resampled
