@@ -7,6 +7,19 @@ public enum OnnxRuntimeError: Error, Equatable {
     case inferenceFailed(String)
 }
 
+extension OnnxRuntimeError: LocalizedError {
+    /// The associated message is the runtime's own wording (shape mismatches,
+    /// missing inputs). Without this conformance `localizedDescription`
+    /// collapses to a generic "operation couldn't be completed" and the
+    /// actual failure reason is lost for in-app diagnostics.
+    public var errorDescription: String? {
+        switch self {
+        case let .loadFailed(message), let .unsupported(message), let .inferenceFailed(message):
+            return message
+        }
+    }
+}
+
 /// One named tensor for a generic multi-input run (HuBERT features, the RVC generator, ...).
 /// The data is borrowed by the runtime for the duration of the run only.
 public enum OnnxTensorInput {

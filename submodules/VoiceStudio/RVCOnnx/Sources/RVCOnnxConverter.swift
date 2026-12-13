@@ -107,43 +107,62 @@ public enum RVCOnnxConverter {
             }
         }
 
-        if input.count <= segment {
-            guard let converted = convertChunk(input, chunkStart: 0) else { return nil }
+        func convertSegmented(_ segmentLength: Int, _ overlapLength: Int) -> [Float]? {
+            if input.count <= segmentLength {
+                guard let converted = convertChunk(input, chunkStart: 0) else { return nil }
+                return converted
+            }
+
+            var output = [Float](repeating: 0, count: input.count)
+            var weights = [Float](repeating: 0, count: input.count)
+            var start = 0
+            while start < input.count {
+                let end = min(start + segmentLength, input.count)
+                let chunk = Array(input[start ..< end])
+                guard let converted = convertChunk(chunk, chunkStart: start) else { return nil }
+                let isFirst = start == 0
+                let isLast = end == input.count
+                for i in 0 ..< chunk.count {
+                    var weight = 1.0
+                    if !isFirst {
+                        weight = min(weight, Double(i) / Double(overlapLength))
+                    }
+                    if !isLast {
+                        weight = min(weight, Double(chunk.count - 1 - i) / Double(overlapLength))
+                    }
+                    output[start + i] += converted[i] * Float(weight)
+                    weights[start + i] += Float(weight)
+                }
+                if isLast { break }
+                start += segmentLength - overlapLength
+            }
+
+            for i in 0 ..< output.count {
+                if weights[i] > 0.0001 {
+                    output[i] /= weights[i]
+                } else {
+                    output[i] = input[i]
+                }
+            }
+            return output
+        }
+
+        if let converted = convertSegmented(segment, overlap) {
             return self.sanitize(converted)
         }
 
-        var output = [Float](repeating: 0, count: input.count)
-        var weights = [Float](repeating: 0, count: input.count)
-        var start = 0
-        while start < input.count {
-            let end = min(start + segment, input.count)
-            let chunk = Array(input[start ..< end])
-            guard let converted = convertChunk(chunk, chunkStart: start) else { return nil }
-            let isFirst = start == 0
-            let isLast = end == input.count
-            for i in 0 ..< chunk.count {
-                var weight = 1.0
-                if !isFirst {
-                    weight = min(weight, Double(i) / Double(overlap))
-                }
-                if !isLast {
-                    weight = min(weight, Double(chunk.count - 1 - i) / Double(overlap))
-                }
-                output[start + i] += converted[i] * Float(weight)
-                weights[start + i] += Float(weight)
-            }
-            if isLast { break }
-            start += segment - overlap
+        // A traced graph can refuse lengths away from its export dummy even
+        // though its 1-second verification probe ran fine. Retry in
+        // 1-second segments (the export verification length) before giving
+        // up; the failure reason from the first attempt stays recorded if
+        // this also fails.
+        let retrySegment = max(1, Int(sampleRate))
+        if retrySegment < segment,
+           let converted = convertSegmented(retrySegment, min(retrySegment / 2, max(1, Int(sampleRate * 0.1)))) {
+            rvcOnnxLog.info("full-length inference failed; 1-second segments succeeded")
+            return self.sanitize(converted)
         }
-
-        for i in 0 ..< output.count {
-            if weights[i] > 0.0001 {
-                output[i] /= weights[i]
-            } else {
-                output[i] = input[i]
-            }
-        }
-        return self.sanitize(output)
+        return nil
     }
 
     private static func sanitize(_ samples: [Float]) -> [Float] {
