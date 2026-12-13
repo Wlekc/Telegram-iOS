@@ -178,9 +178,27 @@ extern "C" int32_t vs_onnx_session_run(VSOnnxSession *session,
         unsupported = name;
       }
     }
+    // A graph with exactly one float tensor input is a waveform graph by
+    // construction, whatever its author named the input ("wav", "signal",
+    // traced names...). Accept it instead of refusing on the name alone.
+    if (audioName == nullptr && session->inputNames.size() == 1 && unsupported == session->inputNames[0]) {
+      const auto elementType = session->session.GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType();
+      if (elementType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        audioName = &session->inputNames[0];
+        audioIndex = 0;
+        unsupported.clear();
+      }
+    }
     if (audioName == nullptr) {
       if (error_out != nullptr) {
-        *error_out = DuplicateString("graph has no audio/input waveform input");
+        std::string names;
+        for (const std::string &name : session->inputNames) {
+          if (!names.empty()) {
+            names += ", ";
+          }
+          names += name;
+        }
+        *error_out = DuplicateString(std::string("graph has no audio/input waveform input (inputs: ") + names + ")");
       }
       return 2;
     }
