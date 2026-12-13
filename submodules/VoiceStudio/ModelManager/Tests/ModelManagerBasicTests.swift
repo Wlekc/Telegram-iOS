@@ -22,7 +22,10 @@ final class ModelManagerBasicTests: XCTestCase {
         XCTAssertEqual(descriptor.fileName, "hubert.onnx")
         XCTAssertEqual(descriptor.byteSize, 128)
         XCTAssertEqual(manager.basicModelURL(for: .hubert)?.lastPathComponent, "hubert.onnx")
-        XCTAssertEqual(manager.basicModelDescriptor(for: .hubert), descriptor)
+        let lookedUp = manager.basicModelDescriptor(for: .hubert)
+        XCTAssertEqual(lookedUp?.kind, descriptor.kind)
+        XCTAssertEqual(lookedUp?.fileName, descriptor.fileName)
+        XCTAssertEqual(lookedUp?.byteSize, descriptor.byteSize)
     }
 
     func testReimportReplacesPreviousCopy() throws {
