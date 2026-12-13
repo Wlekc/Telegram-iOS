@@ -69,6 +69,27 @@ public enum RVCOnnxConverter {
         defer { session = nil }
         guard let session = session else { return nil }
 
+        switch VoiceGraphFormat.detect(inputNames: session.inputNames, inputShapes: session.inputShapes) {
+        case .waveform:
+            break
+        case let .synthesizer(featureDim, hasPitch, hasPitchf):
+            if !hasPitch || !hasPitchf {
+                self.lastFailureReason = "модель без высоты тона не поддерживается (нужны входы pitch и pitchf)"
+                rvcOnnxLog.error("synthesizer graph without pitch inputs")
+                return nil
+            }
+            // Synthesizer-only graphs need HuBERT features + f0 from outside;
+            // that chain lands separately. Say so plainly instead of the
+            // waveform runner's misleading refusal.
+            self.lastFailureReason = "синтезаторная модель (признаки \(featureDim)): нужна базовая модель HuBERT (Настройки → Voice Studio → Basic Models)"
+            rvcOnnxLog.error("synthesizer-only graph (featureDim=\(featureDim, privacy: .public))")
+            return nil
+        case let .unsupported(inputs):
+            self.lastFailureReason = "неподдерживаемый граф (входы: \(inputs.joined(separator: ", ")))"
+            rvcOnnxLog.error("unsupported graph inputs: \(inputs.joined(separator: ", "), privacy: .public)")
+            return nil
+        }
+
         let needsF0 = session.inputNames.contains(where: { ["f0", "pitchf", "pitch", "f0_fine"].contains($0) })
         let f0Track: [Float]? = needsF0 ? PitchTracker.track(samples: input, sampleRate: sampleRate) : nil
 

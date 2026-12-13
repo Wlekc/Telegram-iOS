@@ -46,6 +46,38 @@ public struct ModelDescriptor: Equatable {
     }
 }
 
+/// One shared basic model every character voice needs (HuBERT features today;
+/// RMVPE pitch later). Stored once under its canonical file name, independent
+/// of how many voice models exist.
+public enum BasicModelKind: String, CaseIterable {
+    case hubert
+
+    public var fileName: String {
+        return "\(self.rawValue).onnx"
+    }
+
+    public var displayName: String {
+        switch self {
+        case .hubert:
+            return "HuBERT"
+        }
+    }
+}
+
+public struct BasicModelDescriptor: Equatable {
+    public let kind: BasicModelKind
+    public let fileName: String
+    public let byteSize: Int64
+    public let importedAt: Date
+
+    public init(kind: BasicModelKind, fileName: String, byteSize: Int64, importedAt: Date) {
+        self.kind = kind
+        self.fileName = fileName
+        self.byteSize = byteSize
+        self.importedAt = importedAt
+    }
+}
+
 /// Imports, stores, and deletes ONNX voice models.
 ///
 /// The constraints this type exists to enforce:
@@ -358,6 +390,67 @@ public final class ModelManager: @unchecked Sendable {
         self.queue.sync {
             self.index.removeAll()
             self.saveIndex()
+        }
+    }
+
+    // MARK: - Basic models
+
+    private var basicModelsDirectory: URL {
+        return self.modelsDirectory.appendingPathComponent("basic-models", isDirectory: true)
+    }
+
+    public func basicModelURL(for kind: BasicModelKind) -> URL? {
+        return self.queue.sync {
+            let url = self.basicModelsDirectory.appendingPathComponent(kind.fileName)
+            return self.fileManager.fileExists(atPath: url.path) ? url : nil
+        }
+    }
+
+    public func basicModelDescriptor(for kind: BasicModelKind) -> BasicModelDescriptor? {
+        return self.queue.sync {
+            let url = self.basicModelsDirectory.appendingPathComponent(kind.fileName)
+            guard let attributes = try? self.fileManager.attributesOfItem(atPath: url.path),
+                  let size = attributes[.size] as? Int64 else {
+                return nil
+            }
+            let modified = (attributes[.modificationDate] as? Date) ?? Date()
+            return BasicModelDescriptor(kind: kind, fileName: kind.fileName, byteSize: size, importedAt: modified)
+        }
+    }
+
+    /// Copy a basic model into the store under its canonical name, replacing
+    /// any previous copy. Synchronous file work: call from a background queue.
+    public func importBasicModel(from sourceURL: URL, kind: BasicModelKind) throws -> BasicModelDescriptor {
+        guard sourceURL.pathExtension.lowercased() == "onnx" else {
+            throw ModelManagerError.unsupportedFormat
+        }
+        guard self.fileManager.fileExists(atPath: sourceURL.path) else {
+            throw ModelManagerError.fileNotFound
+        }
+        let size = ((try? self.fileManager.attributesOfItem(atPath: sourceURL.path)[.size] as? Int64) ?? 0)
+        guard size <= self.limits.maximumModelBytes else {
+            throw ModelManagerError.tooLarge(limit: self.limits.maximumModelBytes, actual: size)
+        }
+        guard self.hasRoom(for: size) else {
+            throw ModelManagerError.storageUnavailable
+        }
+        return try self.queue.sync {
+            try self.fileManager.createDirectory(at: self.basicModelsDirectory, withIntermediateDirectories: true)
+            let destination = self.basicModelsDirectory.appendingPathComponent(kind.fileName)
+            if self.fileManager.fileExists(atPath: destination.path) {
+                try self.fileManager.removeItem(at: destination)
+            }
+            try self.fileManager.copyItem(at: sourceURL, to: destination)
+            return BasicModelDescriptor(kind: kind, fileName: kind.fileName, byteSize: size, importedAt: Date())
+        }
+    }
+
+    public func deleteBasicModel(kind: BasicModelKind) throws {
+        try self.queue.sync {
+            let url = self.basicModelsDirectory.appendingPathComponent(kind.fileName)
+            if self.fileManager.fileExists(atPath: url.path) {
+                try self.fileManager.removeItem(at: url)
+            }
         }
     }
 

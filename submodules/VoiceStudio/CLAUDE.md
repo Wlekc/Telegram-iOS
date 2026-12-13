@@ -70,6 +70,14 @@ row in `PeerInfoSettingsItems.swift` (section `.advanced`, id `7`), one `case` i
   `.github/workflows/convert.yml` (dispatched through its Telegram bot) to produce an `.onnx`
   that can be imported; the manager rejects other formats as unsupported rather than pretending
   otherwise.
+- **Synthesizer-only graphs** (the standard RVC `export_onnx` output: inputs
+  `phone, phone_lengths, pitch, pitchf, ds, rnd`) are detected by
+  `VoiceGraphFormat` (Processing module) from the declared inputs. Until the
+  HuBERT feature chain lands, conversion refuses them with a plain reason
+  (the failure is surfaced in-app via `RVCOnnxConverter.lastFailureReason`),
+  and a graph without `pitch`/`pitchf` is refused as pitch-less. Shared basic
+  models (HuBERT today) live under Voice Studio → Basic Models, stored once
+  by `ModelManager` (`BasicModelKind.hubert`, canonical `hubert.onnx`).
 
 ## Testing
 

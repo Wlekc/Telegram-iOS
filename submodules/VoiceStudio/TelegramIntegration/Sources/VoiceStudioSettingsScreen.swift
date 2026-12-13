@@ -30,6 +30,7 @@ private struct VoiceStudioSettingsState: Equatable {
     var enabled: Bool
     var profiles: [VoiceProfile]
     var modelCount: Int
+    var hasBasicHubert: Bool
     var totalModelBytes: Int64
     var processingSource: VoiceStudioProcessingSource
     var selectedCharacterModelName: String?
@@ -38,6 +39,7 @@ private struct VoiceStudioSettingsState: Equatable {
         self.enabled = studio.isEnabled
         self.profiles = studio.profilesList()
         self.modelCount = studio.usableModels().count
+        self.hasBasicHubert = studio.models.basicModelDescriptor(for: .hubert) != nil
         self.totalModelBytes = studio.totalModelBytes()
         self.processingSource = studio.processingSource
         self.selectedCharacterModelName = studio.selectedCharacterModelIdentifier.flatMap { studio.models.model(identifier: $0)?.displayName }
@@ -73,6 +75,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
     case customProfile(index: Int, profile: VoiceProfile)
     case processingHeader
     case aiModels
+    case basicModels
     case audioEffects
     case processing
     case chatProfiles
@@ -85,7 +88,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
             return VoiceStudioSection.general.rawValue
         case .profilesHeader, .preset, .noEffect, .createCustomVoice, .customProfile:
             return VoiceStudioSection.voiceProfiles.rawValue
-        case .processingHeader, .aiModels, .audioEffects, .processing, .chatProfiles, .performance, .storage:
+        case .processingHeader, .aiModels, .basicModels, .audioEffects, .processing, .chatProfiles, .performance, .storage:
             return VoiceStudioSection.processing.rawValue
         }
     }
@@ -104,6 +107,7 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
         case .customProfile(let index, _): return 200 + Int64(index)
         case .processingHeader: return 10_000
         case .aiModels: return 10_010
+        case .basicModels: return 10_011
         case .audioEffects: return 10_020
         case .processing: return 10_030
         case .chatProfiles: return 10_040
@@ -216,6 +220,13 @@ private enum VoiceStudioEntry: ItemListNodeEntry {
                 sectionId: self.section, style: .blocks,
                 action: { [weak arguments] in arguments?.openModels() }
             )
+        case .basicModels:
+            return ItemListDisclosureItem(
+                presentationData: presentationData, systemStyle: .glass,
+                title: "Basic Models", label: arguments.state.hasBasicHubert ? "HuBERT" : "—",
+                sectionId: self.section, style: .blocks,
+                action: { [weak arguments] in arguments?.openBasicModels() }
+            )
         case .audioEffects:
             return ItemListDisclosureItem(
                 presentationData: presentationData, systemStyle: .glass,
@@ -295,6 +306,8 @@ private final class VoiceStudioSettingsArguments {
     var presentEditor: ((VoiceProfile?) -> Void)?
     /// Set by the factory: push the AI models screen (import, delete).
     var presentModels: (() -> Void)?
+    /// Set by the factory: push the basic models screen (shared HuBERT).
+    var presentBasicModels: (() -> Void)?
 
     /// A preset row: reuse the profile that already holds these settings or create it, and save
     /// it as the global default — the store's own single-default rule does the rest.
@@ -324,6 +337,10 @@ private final class VoiceStudioSettingsArguments {
 
     func openModels() {
         self.presentModels?()
+    }
+
+    func openBasicModels() {
+        self.presentBasicModels?()
     }
 }
 
@@ -368,6 +385,12 @@ extension VoiceStudio {
             })
             (controller?.navigationController as? NavigationController)?.pushViewController(models)
         }
+        arguments.presentBasicModels = { [weak controller, weak arguments] in
+            let basicModels = self.makeBasicModelsScreen(context: context, onChanged: { [weak arguments] in
+                arguments?.updateState()
+            })
+            (controller?.navigationController as? NavigationController)?.pushViewController(basicModels)
+        }
         return controller
     }
 
@@ -391,6 +414,7 @@ extension VoiceStudio {
 
         entries.append(.processingHeader)
         entries.append(.aiModels)
+        entries.append(.basicModels)
         entries.append(.audioEffects)
         entries.append(.processing)
         entries.append(.chatProfiles)
