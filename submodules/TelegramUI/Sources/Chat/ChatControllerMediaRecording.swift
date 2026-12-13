@@ -267,8 +267,16 @@ extension ChatControllerImpl {
             // Processing fell back to the original bytes: surface why instead of failing
             // silently, so a broken model selection or an over-long recording is diagnosable
             // from the device. The recording itself is unaffected.
-            if let statusText = result.statusText {
-                self.present(UndoOverlayController(presentationData: self.presentationData, content: .info(title: nil, text: statusText, timeout: nil, customUndoText: nil), elevatedLayout: false, action: { _ in return false }), in: .current)
+            var hintText = result.statusText
+            if hintText == nil, VoiceStudio.shared.selectedCharacterModelIdentifier != nil {
+                if !VoiceStudio.shared.isEnabled {
+                    hintText = "Голос не обработан: Voice Studio выключен. Включите его и выберите источник Character Voice в Настройки → WleGram → Voice Studio — тогда при записи голос будет обработан моделью. Сейчас в превью оригинал."
+                } else if VoiceStudio.shared.processingSource != .character {
+                    hintText = "Голос не обработан моделью: источник сейчас не Character Voice. Выберите Character Voice в Настройки → WleGram → Voice Studio. Сейчас в превью оригинал."
+                }
+            }
+            if let hintText = hintText {
+                self.present(UndoOverlayController(presentationData: self.presentationData, content: .info(title: nil, text: hintText, timeout: nil, customUndoText: nil), elevatedLayout: false, action: { _ in return false }), in: .current)
             }
             return (result.data, originalDuration, originalWaveform)
         }
