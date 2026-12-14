@@ -5,11 +5,11 @@ final class SynthesizerChainTests: XCTestCase {
     func testPitchCoarseRangeAndUnvoiced() {
         let (hz, coarse) = RvcPitch.convert(f0: [0, 50, 220, 440, 1100, 2000], transposeSemitones: 0)
         XCTAssertEqual(hz, [0, 50, 220, 440, 1100, 2000])
-        XCTAssertEqual(coarse[0], 0)
+        XCTAssertEqual(coarse[0], 1)
         XCTAssertEqual(coarse[1], 1)
         XCTAssertEqual(coarse[5], 255)
         XCTAssertTrue(coarse[2] > 0 && coarse[2] < coarse[3] && coarse[3] < 255)
-        for value in coarse where value > 0 {
+        for value in coarse {
             XCTAssertTrue(value >= 1 && value <= 255)
         }
     }
@@ -58,7 +58,7 @@ final class SynthesizerChainTests: XCTestCase {
         XCTAssertEqual(padded.frameCount, 5)
         XCTAssertEqual(padded.phoneShape, [1, 5, 8])
         XCTAssertEqual(padded.pitchf, [100, 110, 0, 0, 0])
-        XCTAssertEqual(padded.pitch, [10, 11, 0, 0, 0])
+        XCTAssertEqual(padded.pitch, [10, 11, 1, 1, 1])
         XCTAssertEqual(padded.noiseShape, [1, 192, 5])
 
         guard let trimmed = SynthesizerInputs(features: features, featureFrames: 4, featureDim: 8, f0Hz: [100, 110, 120, 130], coarse: [10, 11, 12, 13], targetFrames: 2, seed: 3) else {
@@ -69,12 +69,32 @@ final class SynthesizerChainTests: XCTestCase {
         XCTAssertEqual(trimmed.pitchf, [100, 110])
     }
 
-    func testFeatureResizeDuplicatesFramesNearestNeighbour() {
-        let features: [Float] = [1, 1, 2, 2, 3, 3]
-        let resized = SynthesizerInputs.resizeFeatures(features, fromFrames: 3, toFrames: 6, dim: 2)
-        XCTAssertEqual(resized, [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3])
-        let shrunk = SynthesizerInputs.resizeFeatures(features, fromFrames: 3, toFrames: 2, dim: 2)
-        XCTAssertEqual(shrunk, [1, 1, 2, 2])
+    func testOddWindowStartKeepsFeaturesAndPitchAligned() throws {
+        let inputs = try XCTUnwrap(SynthesizerInputs(features: [1, 2, 3], featureFrames: 3, featureDim: 1,
+            f0Hz: [100, 110, 120, 130, 140, 150], coarse: [10, 11, 12, 13, 14, 15], targetFrames: 5, offset: 3, seed: 1))
+        XCTAssertEqual(inputs.phone, [2, 3, 3, 0, 0])
+        XCTAssertEqual(inputs.pitchf, [130, 140, 150, 0, 0])
+        XCTAssertEqual(inputs.pitch, [13, 14, 15, 1, 1])
+    }
+
+    func testFixedWindowsPreserveTimelineThroughLastSample() throws {
+        for total in [37, 100, 101, 500, 3000] {
+            let audio = try XCTUnwrap(SynthesizerInputs.render(totalFrames: total, window: 100, samplesPerFrame: 2) { offset in
+                return (0 ..< 200).map { Float(offset * 2 + $0 + 1) }
+            })
+            XCTAssertEqual(audio.count, total * 2)
+            for i in audio.indices {
+                XCTAssertEqual(audio[i], Float(i + 1), accuracy: 0.001)
+            }
+        }
+    }
+
+    func testFailedOrShortWindowDiscardsEarlierAudio() {
+        for bad in [[], [Float](repeating: 0, count: 99), [Float](repeating: .nan, count: 100)] {
+            XCTAssertNil(SynthesizerInputs.render(totalFrames: 500, window: 100, samplesPerFrame: 1) { offset in
+                return offset == 0 ? [Float](repeating: 1, count: 100) : bad
+            })
+        }
     }
 
     func testGaussianNoiseIsSeededAndStandardNormal() {

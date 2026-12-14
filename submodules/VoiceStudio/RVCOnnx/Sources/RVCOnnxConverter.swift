@@ -72,6 +72,7 @@ public enum RVCOnnxConverter {
 
         var synthesizerFeatureDim: Int?
         var synthesizerStaticFrames = 0
+        var modelHop: Int?
         var synthesizerShapesSummary = ""
         switch VoiceGraphFormat.detect(inputNames: session!.inputNames, inputShapes: session!.inputShapes) {
         case .waveform:
@@ -195,25 +196,27 @@ public enum RVCOnnxConverter {
                 return fail("HuBERT размерность \(hubertDim) не совпадает с синтезаторной моделью (\(featureDim)) — нужен другой HuBERT (v1: 256, v2: 768)")
             }
 
-            let rawF0 = F0Tracker.track(samples: audio16k, sampleRate: 16000)
-            guard !rawF0.isEmpty else {
+            let hop = Int(sampleRate / 100)
+            guard hop > 0, Double(hop * 100) == sampleRate else { return fail("неподдерживаемая частота записи") }
+            let total = (chunk.count + hop - 1) / hop
+            guard abs(2 * hubertFrames - total) <= 4 else {
+                return fail("HuBERT: ожидалось около \(total / 2) кадров при 50 кадрах/с, получено \(hubertFrames)")
+            }
+            // Center each 64 ms F0 window on its 10 ms frame, including the tail.
+            let padded = [Float](repeating: 0, count: 432) + audio16k + [Float](repeating: 0, count: 432 + total * 160 - audio16k.count)
+            let rawF0 = F0Tracker.track(samples: padded, sampleRate: 16000)
+            guard rawF0.count == total else {
                 return fail("не удалось определить высоту тона")
             }
             let pitch = RvcPitch.convert(f0: rawF0, transposeSemitones: request.pitchSemitones)
-            guard let synthInputs = SynthesizerInputs(
-                features: hubertOutput.samples,
-                featureFrames: hubertFrames,
-                featureDim: hubertDim,
-                f0Hz: pitch.f0Hz,
-                coarse: pitch.coarse,
-                targetFrames: staticFrames,
-                seed: UInt64.random(in: UInt64.min ... UInt64.max)
-            ) else {
-                return fail("несогласованные длины признаков и высоты тона")
+            let synthSession: OnnxAudioSession
+            do {
+                synthSession = try OnnxAudioSession(modelURL: request.modelURL)
+            } catch {
+                return fail("загрузка синтезатора: \(error.localizedDescription)")
             }
 
             func runSynthesizer(_ inputs: SynthesizerInputs) throws -> [Float] {
-                let synthSession = try OnnxAudioSession(modelURL: request.modelURL)
                 func inputName(_ candidates: [String], fallback: String) -> String {
                     return candidates.first(where: { synthSession.inputNames.contains($0) }) ?? fallback
                 }
@@ -228,46 +231,33 @@ public enum RVCOnnxConverter {
                 return output.samples
             }
 
-            let produced: [Float]
-            var usedInputs = synthInputs
-            do {
-                produced = try runSynthesizer(synthInputs)
-            } catch {
-                // Traced resizes inside the pitch encoder can bake the export
-                // dummy length (100 frames in the standard RVC export) even
-                // when every declared shape is dynamic. Retry once at that
-                // length before giving up; the first error stays the reported one.
-                if staticFrames == 0, synthInputs.frameCount != 100,
-                   let retryInputs = SynthesizerInputs(
-                       features: hubertOutput.samples,
-                       featureFrames: hubertFrames,
-                       featureDim: hubertDim,
-                       f0Hz: pitch.f0Hz,
-                       coarse: pitch.coarse,
-                       targetFrames: 100,
-                       seed: UInt64.random(in: UInt64.min ... UInt64.max)
-                   ),
-                   let retried = try? runSynthesizer(retryInputs) {
-                    rvcOnnxLog.info("synthesizer refused T=\(synthInputs.frameCount, privacy: .public); T=100 retry succeeded")
-                    usedInputs = retryInputs
-                    produced = retried
-                } else {
-                    return fail("синтезатор (\(synthesizerShapesSummary), подано T=\(synthInputs.frameCount)): \(error.localizedDescription)")
+            func render(_ window: Int) throws -> [Float]? {
+                return try SynthesizerInputs.render(totalFrames: total, window: window, samplesPerFrame: hop) { offset in
+                    guard let inputs = SynthesizerInputs(
+                        features: hubertOutput.samples, featureFrames: hubertFrames, featureDim: hubertDim,
+                        f0Hz: pitch.f0Hz, coarse: pitch.coarse, targetFrames: window, offset: offset,
+                        seed: UInt64.random(in: UInt64.min ... UInt64.max)
+                    ) else { return nil }
+                    let produced = try runSynthesizer(inputs)
+                    let stride = produced.count / window
+                    guard produced.count % window == 0, [320, 400, 480].contains(stride),
+                          modelHop == nil || modelHop == stride else { return nil }
+                    modelHop = stride
+                    return AudioResampler.resample(produced, fromRate: Double(stride * 100), toRate: sampleRate)
                 }
             }
-            guard !produced.isEmpty, produced.allSatisfy({ $0.isFinite }) else {
-                return fail("синтезатор вернул пустой или NaN результат")
-            }
-            // The graph emits at the model rate; recover it from the frame
-            // count (100 fps pitch) so the output duration matches the chunk.
-            let impliedRate = Double(produced.count) / (Double(usedInputs.frameCount) / 100.0)
-            let resampled = AudioResampler.resample(produced, fromRate: impliedRate, toRate: sampleRate)
-            if resampled.count == chunk.count {
-                return resampled
-            } else if resampled.count > chunk.count {
-                return Array(resampled.prefix(chunk.count))
-            } else {
-                return resampled + [Float](repeating: 0, count: chunk.count - resampled.count)
+            let window = staticFrames > 0 ? staticFrames : total
+            do {
+                guard let result = try render(window) else {
+                    return fail("синтезатор: неверная длина или повреждённый звук (T=\(window), ожидается 32/40/48 кГц)")
+                }
+                return Array(result.prefix(chunk.count))
+            } catch {
+                if staticFrames == 0, window != 100, let result = try? render(100) {
+                    synthesizerStaticFrames = 100
+                    return Array(result.prefix(chunk.count))
+                }
+                return fail("синтезатор (\(synthesizerShapesSummary), подано T=\(window)): \(error.localizedDescription)")
             }
         }
 
@@ -321,7 +311,7 @@ public enum RVCOnnxConverter {
         // up; the failure reason from the first attempt stays recorded if
         // this also fails.
         let retrySegment = max(1, Int(sampleRate))
-        if retrySegment < segment,
+        if synthesizerFeatureDim == nil, retrySegment < segment,
            let converted = convertSegmented(retrySegment, min(retrySegment / 2, max(1, Int(sampleRate * 0.1)))) {
             rvcOnnxLog.info("full-length inference failed; 1-second segments succeeded")
             return self.sanitize(converted)
