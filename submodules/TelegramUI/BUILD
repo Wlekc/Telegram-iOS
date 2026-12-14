@@ -629,6 +629,7 @@ swift_library(
         "//submodules/VoiceStudio/TelegramIntegration:TelegramIntegration",
         "//submodules/WleGram/DeletedMessages:DeletedMessages",
         "//submodules/WleGram/Plugins:Plugins",
+        "//submodules/WleGram/Logging:Logging",
         "//submodules/VoiceStudio/AudioIO:AudioIO",
     ],
     visibility = [

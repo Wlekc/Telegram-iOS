@@ -7,6 +7,7 @@ import SwiftSignalKit
 import TelegramCore
 import WleGramDeletedMessages
 import WleGramPlugins
+import WleGramLogging
 import os
 
 private let wleGramPluginLog = Logger(subsystem: "WleGram", category: "Plugins")
@@ -123,6 +124,7 @@ final class AuthorizedApplicationContext {
     private let notificationMessagesDisposable = MetaDisposable()
     private let wleGramDeletedStore: DeletedMessageStore
     private let wleGramPluginStore: PluginStore
+    private let wleGramLogger: WleGramLogger
     private let wleGramPluginRuntime = PluginRuntime()
     private let wleGramDeletedCacheDisposable = MetaDisposable()
     private let wleGramDeletedSignalDisposable = MetaDisposable()
@@ -178,6 +180,7 @@ final class AuthorizedApplicationContext {
         
         self.wleGramDeletedStore = DeletedMessageStore(directory: URL(fileURLWithPath: context.account.basePath).appendingPathComponent("wlegram", isDirectory: true))
         self.wleGramPluginStore = PluginStore(directory: URL(fileURLWithPath: context.account.basePath).appendingPathComponent("wlegram", isDirectory: true).appendingPathComponent("plugins", isDirectory: true))
+        self.wleGramLogger = WleGramLogger(directory: URL(fileURLWithPath: context.account.basePath).appendingPathComponent("wlegram", isDirectory: true))
         self.context = context
 
         self.showCallsTab = showCallsTab
@@ -951,13 +954,17 @@ final class AuthorizedApplicationContext {
     }
     
     private func dispatchWleGramPluginEvent(_ event: PluginEvent) {
+        let logger = self.wleGramLogger
         try? self.wleGramPluginRuntime.replace(files: self.wleGramPluginStore.pluginURLs(), onError: { file, error in
             wleGramPluginLog.error("plugin load failed \(file.lastPathComponent, privacy: .public): \(String(describing: error), privacy: .public)")
+            logger.error("plugins", "load failed \(file.lastPathComponent): \(String(describing: error))")
         })
         try? self.wleGramPluginRuntime.dispatch(event, handler: { name, action in
             wleGramPluginLog.info("\(name, privacy: .public): \(action.text, privacy: .public)")
+            logger.info(name, action.text)
         }, onError: { name, error in
             wleGramPluginLog.error("plugin \(name, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+            logger.error(name, "failed: \(String(describing: error))")
         })
     }
 
